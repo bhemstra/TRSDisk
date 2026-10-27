@@ -1,0 +1,205 @@
+import DiskKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension UTType {
+    /// TRS-80 virtual floppy (.dsk, .dmk, .jv3); declared in Info.plist
+    static let trsDisk = UTType(exportedAs: "local.trsdisk.disk-image", conformingTo: .data)
+}
+
+/// One open disk image. Every change replaces the whole image and registers
+/// the previous one for undo, so undo/redo and "edited" work for free.
+final class DiskDocument: ReferenceFileDocument, ObservableObject {
+    static var readableContentTypes: [UTType] { [.trsDisk, .data] }
+    static var writableContentTypes: [UTType] { [.trsDisk] }
+
+    @Published private(set) var image: DiskImage
+    @Published private(set) var volume: LSDOSVolume?
+    @Published private(set) var volumeError: String?
+    /// A new, untitled document: the window asks which disk to create
+    @Published var needsSetup: Bool
+
+    init() {
+        let v = try! LSDOSVolume.format(cylinders: 40, sides: 1, name: "DATA")
+        image = v.image
+        volume = v
+        needsSetup = true
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        image = try DiskImage(data: data)
+        needsSetup = false
+        reload()
+    }
+
+    func snapshot(contentType: UTType) throws -> DiskImage { image }
+
+    func fileWrapper(snapshot: DiskImage, configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: snapshot.data)
+    }
+
+    private func reload() {
+        do {
+            volume = try LSDOSVolume(image: image)
+            volumeError = nil
+        } catch {
+            volume = nil
+            volumeError = error.localizedDescription
+        }
+    }
+
+    private func setImage(_ new: DiskImage, old: DiskImage, action: String, undo: UndoManager?) {
+        image = new
+        reload()
+        undo?.registerUndo(withTarget: self) { doc in
+            doc.setImage(old, old: new, action: action, undo: undo)
+        }
+        undo?.setActionName(action)
+    }
+
+    /// Applies a change to the file system as one undoable step.
+    func modify(_ action: String, undo: UndoManager?, _ change: (inout LSDOSVolume) throws -> Void) throws {
+        guard var v = volume else { throw LSDOSError.notLSDOS }
+        try change(&v)
+        setImage(v.image, old: image, action: action, undo: undo)
+    }
+
+    /// Replaces the disk with a freshly formatted one.
+    func format(cylinders: Int, sides: Int, name: String, undo: UndoManager?) throws {
+        let v = try LSDOSVolume.format(cylinders: cylinders, sides: sides, name: name)
+        setImage(v.image, old: image, action: "Format Disk", undo: undo)
+    }
+
+    // MARK: files
+
+    struct ImportItem {
+        var url: URL
+        var name: String
+        var data: [UInt8]
+    }
+
+    /// Reads Mac files for import and works out their LS-DOS names.
+    func prepareImport(_ urls: [URL], asText: Bool) -> (items: [ImportItem], errors: [String]) {
+        var items: [ImportItem] = []
+        var errors: [String] = []
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                errors.append("\(url.lastPathComponent): folders can't be copied to the disk")
+                continue
+            }
+            do {
+                var data = [UInt8](try Data(contentsOf: url))
+                if asText { data = TextConversion.toTRS(data) }
+                items.append(ImportItem(url: url, name: LSDOSVolume.suggestedName(for: url.lastPathComponent),
+                                        data: data))
+            } catch {
+                errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        return (items, errors)
+    }
+
+    /// Adds files; existing names are replaced when `replace` is set and
+    /// skipped otherwise. Returns a message for every file that failed.
+    func add(_ items: [ImportItem], replace: Bool, undo: UndoManager?) -> [String] {
+        var errors: [String] = []
+        do {
+            try modify(items.count == 1 ? "Add \(items[0].name)" : "Add Files", undo: undo) { v in
+                for item in items {
+                    do {
+                        if let old = v.entry(named: item.name) {
+                            guard replace else { continue }
+                            try v.remove(old)
+                        }
+                        try v.addFile(named: item.name, data: item.data)
+                    } catch {
+                        errors.append("\(item.url.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+            }
+        } catch {
+            errors.append(error.localizedDescription)
+        }
+        return errors
+    }
+
+    func remove(_ entries: [DirectoryEntry], undo: UndoManager?) throws {
+        try modify(entries.count == 1 ? "Delete \(entries[0].fileName)" : "Delete Files", undo: undo) { v in
+            for e in entries { try v.remove(e) }
+        }
+    }
+
+    func contents(of e: DirectoryEntry) -> [UInt8] { volume?.read(e) ?? [] }
+
+    /// Writes a file to a temporary folder, for dragging to the Finder.
+    func temporaryCopy(of e: DirectoryEntry) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TRSDisk-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(e.hostName)
+            try Data(contents(of: e)).write(to: url)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// Exports files into a folder without overwriting anything there.
+    func export(_ entries: [DirectoryEntry], to folder: URL, asText: Bool) -> [String] {
+        var errors: [String] = []
+        for e in entries {
+            var data = contents(of: e)
+            if asText { data = TextConversion.toMac(data) }
+            let base = asText ? e.hostName + ".txt" : e.hostName
+            var url = folder.appendingPathComponent(base)
+            var n = 2
+            while FileManager.default.fileExists(atPath: url.path) {
+                let u = URL(fileURLWithPath: base)
+                let ext = u.pathExtension
+                let stem = u.deletingPathExtension().lastPathComponent
+                url = folder.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
+                n += 1
+            }
+            do { try Data(data).write(to: url) } catch {
+                errors.append("\(e.fileName): \(error.localizedDescription)")
+            }
+        }
+        return errors
+    }
+}
+
+/// TRS-80 text uses CR line ends and may end in a ^Z or NUL padding.
+enum TextConversion {
+    static func toMac(_ d: [UInt8]) -> [UInt8] {
+        var d = d
+        if let end = d.firstIndex(where: { $0 == 0x1A }) { d = Array(d[..<end]) }
+        while d.last == 0 { d.removeLast() }
+        return d.map { $0 == 0x0D ? 0x0A : $0 }
+    }
+
+    static func toTRS(_ d: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        var i = 0
+        while i < d.count {
+            if d[i] == 0x0D, i + 1 < d.count, d[i + 1] == 0x0A { i += 1 }   // CRLF
+            out.append(d[i] == 0x0A ? 0x0D : d[i])
+            i += 1
+        }
+        return out
+    }
+
+    /// True when the data looks like text (for the preview)
+    static func isText(_ d: [UInt8]) -> Bool {
+        let sample = d.prefix(2048)
+        guard !sample.isEmpty else { return false }
+        let printable = sample.filter { (0x20..<0x7F).contains($0) || [0x0D, 0x0A, 0x09, 0x1A].contains($0) }
+        return printable.count * 100 / sample.count > 95
+    }
+}

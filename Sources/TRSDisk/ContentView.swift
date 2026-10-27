@@ -1,0 +1,116 @@
+import DiskKit
+import SwiftUI
+
+enum Pane: String, CaseIterable, Identifiable {
+    case files = "Files"
+    case map = "Allocation"
+    case sectors = "Sectors"
+    case info = "Disk Info"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .files: "doc.on.doc"
+        case .map: "square.grid.3x3"
+        case .sectors: "number"
+        case .info: "info.circle"
+        }
+    }
+}
+
+struct ContentView: View {
+    @ObservedObject var document: DiskDocument
+    @State private var pane: Pane? = .files
+    @State private var selection = Set<Int>()
+
+    var body: some View {
+        NavigationSplitView {
+            List(Pane.allCases, selection: $pane) { p in
+                Label(p.rawValue, systemImage: p.icon).tag(p)
+            }
+            .navigationSplitViewColumnWidth(min: 150, ideal: 170)
+            .safeAreaInset(edge: .bottom) { FreeSpaceFooter(document: document) }
+        } detail: {
+            switch pane ?? .files {
+            case .files: FilesView(document: document, selection: $selection)
+            case .map: AllocationView(document: document, selection: $selection, pane: $pane)
+            case .sectors: SectorView(document: document)
+            case .info: InfoView(document: document)
+            }
+        }
+        .sheet(isPresented: $document.needsSetup) {
+            NewDiskSheet(document: document)
+        }
+    }
+}
+
+struct FreeSpaceFooter: View {
+    @ObservedObject var document: DiskDocument
+
+    var body: some View {
+        if let v = document.volume {
+            let total = (v.geometry.totalGranules - v.geometry.granulesPerCylinder) * v.geometry.bytesPerGranule
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(value: Double(total - v.freeBytes), total: Double(max(total, 1)))
+                Text("\(v.freeBytes / 1024)K free of \(total / 1024)K")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+        }
+    }
+}
+
+/// Shown for a new, untitled document: pick the disk geometry.
+struct NewDiskSheet: View {
+    @ObservedObject var document: DiskDocument
+    @Environment(\.undoManager) private var undo
+    @State private var cylinders = 40
+    @State private var sides = 1
+    @State private var name = "DATA"
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("New LS-DOS Disk").font(.title2.bold())
+            Text("Creates an empty LS-DOS 6.3.1 data disk in DMK format, the same as FORMAT does: double density, 18 sectors of 256 bytes per track.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Form {
+                Picker("Tracks:", selection: $cylinders) {
+                    Text("35").tag(35)
+                    Text("40").tag(40)
+                    Text("80").tag(80)
+                }
+                .pickerStyle(.segmented)
+                Picker("Sides:", selection: $sides) {
+                    Text("Single sided").tag(1)
+                    Text("Double sided").tag(2)
+                }
+                .pickerStyle(.segmented)
+                TextField("Disk name:", text: $name)
+                LabeledContent("Capacity:") {
+                    // all granules but the directory cylinder and BOOT/SYS
+                    Text("\(((cylinders - 1) * 3 * sides - 1) * 1536 / 1024)K")
+                }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Create") {
+                    do {
+                        try document.format(cylinders: cylinders, sides: sides, name: name, undo: nil)
+                        undo?.removeAllActions()
+                        document.needsSetup = false
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+    }
+}

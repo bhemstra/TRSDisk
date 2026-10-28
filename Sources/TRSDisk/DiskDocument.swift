@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension UTType {
-    /// TRS-80 virtual floppy (.dsk, .dmk, .jv3); declared in Info.plist
+    /// TRS-80 virtual floppy or hard disk (.dsk, .dmk, .jv3, .hdv); declared in Info.plist
     static let trsDisk = UTType(exportedAs: "local.trsdisk.disk-image", conformingTo: .data)
 }
 
@@ -11,11 +11,21 @@ extension UTType {
 /// the previous one for undo, so undo/redo and "edited" work for free.
 final class DiskDocument: ReferenceFileDocument, ObservableObject {
     static var readableContentTypes: [UTType] { [.trsDisk, .data] }
-    static var writableContentTypes: [UTType] { [.trsDisk] }
+    // .data too, so that FreHD's hard4-0 (no extension) is saved as it is
+    static var writableContentTypes: [UTType] { [.trsDisk, .data] }
 
     @Published private(set) var image: DiskImage
     @Published private(set) var volume: LSDOSVolume?
     @Published private(set) var volumeError: String?
+    /// The LS-DOS partitions (logical drives) of a hard disk; empty for a floppy
+    @Published private(set) var partitions: [HardDiskPartition] = []
+    /// The partition shown, on a hard disk
+    @Published var partition: HardDiskPartition? {
+        didSet { if partition != oldValue { reload() } }
+    }
+    /// Goes up with every change to the image (cheaper to watch than the
+    /// image itself, which can be 40MB)
+    @Published private(set) var version = 0
     /// A new, untitled document: the window asks which disk to create
     @Published var needsSetup: Bool
 
@@ -42,6 +52,27 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
     }
 
     private func reload() {
+        version += 1
+        if case .hdv(let h) = image {
+            partitions = HardDiskPartition.find(in: h)
+            // keep the partition shown; its name may have changed
+            let current = partitions.first { $0.id == partition?.id } ?? partitions.first
+            if current != partition { partition = current; return }
+            guard let current else {
+                volume = nil
+                volumeError = "No LS-DOS or LDOS partitions found on this hard disk."
+                return
+            }
+            do {
+                volume = try LSDOSVolume(image: image, partition: current)
+                volumeError = nil
+            } catch {
+                volume = nil
+                volumeError = error.localizedDescription
+            }
+            return
+        }
+        partitions = []
         do {
             volume = try LSDOSVolume(image: image)
             volumeError = nil

@@ -14,7 +14,8 @@ extension LSDOSVolume {
             }
             if e.fileName == "DIR/SYS" { continue }
             let sectors = (e.size + 255) / 256
-            if e.granules * geometry.sectorsPerGranule < sectors {
+            // on a hard disk BOOT/SYS spans the boot track, not its granule
+            if e.granules * geometry.sectorsPerGranule < sectors, !(partition != nil && e.fileName == "BOOT/SYS") {
                 problems.append("\(e.fileName): \(sectors) sectors but only \(e.granules) granules")
             }
             for a in granules(e.extents) {

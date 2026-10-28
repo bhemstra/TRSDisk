@@ -36,11 +36,13 @@ func expectError<E: Error & Equatable>(_ expected: E, line: Int = #line, _ body:
 func test(_ name: String, _ body: () throws -> Void) {
     current = name
     let before = failures
+    let start = Date()
     do { try body() } catch {
         failures += 1
         print("  FAIL \(name) threw \(error)")
     }
-    print(failures == before ? "ok   \(name)" : "FAIL \(name)")
+    let t = Date().timeIntervalSince(start)
+    print((failures == before ? "ok   \(name)" : "FAIL \(name)") + (t >= 1 ? String(format: " (%.1fs)", t) : ""))
 }
 
 /// Disk images of the TRS80_LSDOS631L repository next to this package.
@@ -258,6 +260,168 @@ if haveImages {
     }
 } else {
     print("note: disk images not found in \(imageDir.path); skipped those tests")
+}
+
+// MARK: hard disks
+
+/// A partition for `makeHardDisk`: where it is, in physical cylinders and
+/// heads, and how LS-DOS sees it
+struct TestPartition {
+    var cylinder: Int, head: Int, cylinders: Int, heads: Int
+    var double = false
+    var name: String
+    var sides: Int { double ? 2 : 1 }
+    var spt: Int { heads * 32 }
+    var gpt: Int { double ? 4 : min(8, heads * 2) }
+    var spg: Int { spt / gpt }
+    var dircyl: Int { cylinders / 2 }
+
+    /// physical cylinder, head, sector of logical sector n of logical cylinder c
+    func physical(_ c: Int, _ n: Int) -> (Int, Int, Int) {
+        let side = n / spt, k = n % spt
+        return (cylinder + c * sides + side, head + k / 32, k % 32)
+    }
+}
+
+/// An HDV image with freshly formatted LS-DOS partitions, built byte by
+/// byte (not with DiskKit) the way the FreHD and trs80gp images look.
+func makeHardDisk(cylinders: Int, heads: Int, _ parts: [TestPartition], mediaBlock: Bool) -> [UInt8] {
+    var hdv = [UInt8](repeating: 0, count: 256 + cylinders * heads * 32 * 256)
+    hdv[0] = 0x56; hdv[1] = 0xCB; hdv[2] = 0x10; hdv[4] = 1; hdv[5] = 4
+    hdv[28] = UInt8(cylinders & 0xFF); hdv[29] = UInt8(heads * 32 & 0xFF); hdv[30] = 8
+    func put(_ p: TestPartition, _ c: Int, _ n: Int, _ data: [UInt8]) {
+        let (pc, h, s) = p.physical(c, n)
+        let o = 256 + ((pc * heads + h) * 32 + s) * 256
+        hdv.replaceSubrange(o..<o + 256, with: data + [UInt8](repeating: 0, count: 256 - data.count))
+    }
+    for p in parts {
+        put(p, 0, 0, [0x00, 0xFE, UInt8(p.dircyl)])
+        let gpc = p.gpt * p.sides
+        var gat = [UInt8](repeating: 0xFF, count: 256)
+        for c in 0..<p.cylinders { gat[c] = UInt8((0xFF << gpc) & 0xFF) }
+        gat[0] |= 1
+        gat[p.dircyl] = 0xFF
+        gat[0xCB] = 0x63
+        gat[0xCC] = UInt8(p.cylinders - 35)
+        gat[0xCD] = 0x80 | (p.double ? 0x20 : 0) | UInt8(p.gpt - 1)
+        gat.replaceSubrange(0xD0..<0xE0, with: Array((p.name.padding(toLength: 8, withPad: " ", startingAt: 0) + "10/28/26").utf8))
+        if mediaBlock {
+            let start = p.cylinder / p.sides
+            gat.replaceSubrange(0xF5..<0x100, with: [0x03, 0x52, 0x53, 0x48,
+                UInt8(0x0C | start >> 8), UInt8(0x10 | (p.double ? 0x20 : 0) | p.head), UInt8(start & 0xFF),
+                UInt8(p.cylinders - 1), UInt8((p.heads - 1) << 5 | 31),
+                UInt8((p.gpt - 1) << 5 | (p.spg - 1)), UInt8(p.dircyl)])
+        }
+        put(p, p.dircyl, 0, gat)
+        var hit = [UInt8](repeating: 0, count: 256)
+        hit[0] = LSDOSVolume.hash(Array("BOOT    SYS".utf8))
+        hit[1] = LSDOSVolume.hash(Array("DIR     SYS".utf8))
+        put(p, p.dircyl, 1, hit)
+        func entry(_ name: String, sectors: Int, cyl: Int, granules: Int) -> [UInt8] {
+            var e = [UInt8](repeating: 0, count: 32)
+            e[0] = 0x5D
+            e.replaceSubrange(5..<16, with: Array(name.utf8))
+            e[16] = 0x96; e[17] = 0x42
+            e[20] = UInt8(sectors)
+            e.replaceSubrange(22..<32, with: [UInt8(cyl), UInt8(granules - 1), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+            return e
+        }
+        put(p, p.dircyl, 2, entry("BOOT    SYS", sectors: 1, cyl: 0, granules: 1))
+        put(p, p.dircyl, 3, entry("DIR     SYS", sectors: 18, cyl: p.dircyl, granules: gpc))
+    }
+    return hdv
+}
+
+let hdParts = [
+    TestPartition(cylinder: 0, head: 0, cylinders: 40, heads: 4, name: "HARDA"),
+    TestPartition(cylinder: 40, head: 0, cylinders: 40, heads: 1, name: "HARDB"),
+    TestPartition(cylinder: 40, head: 1, cylinders: 40, heads: 3, name: "HARDC"),
+    TestPartition(cylinder: 80, head: 0, cylinders: 36, heads: 2, double: true, name: "HARDD"),
+]
+
+test("hard disk partitions") {
+    let hdv = try HDVImage(bytes: makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true))
+    expect(hdv.heads == 4 && hdv.cylinders == 160)
+    let found = HardDiskPartition.find(in: hdv)
+    expect(found.map(\.name) == ["HARDA", "HARDB", "HARDC", "HARDD"], "\(found.map(\.name))")
+    for (p, t) in zip(found, hdParts) {
+        expect(p.cylinderOffset == t.cylinder && p.headOffset == t.head && p.heads == t.heads
+               && p.cylinders == t.cylinders && p.doubleCylinders == t.double, t.name)
+        let v = try LSDOSVolume(image: .hdv(hdv), partition: p)
+        expect(v.diskName == t.name && v.entries.map(\.fileName) == ["BOOT/SYS", "DIR/SYS"], t.name)
+        expect(v.entrySectors == 16)
+        expect(v.check().isEmpty, "\(t.name): \(v.check())")
+    }
+    // the double cylinder partition: sector n of side 1 is on the odd cylinder
+    let d = found[3]
+    expect(d.physical(cylinder: 3, sector: 64 + 33) == SectorAddress(cylinder: 80 + 7, head: 1, sector: 1))
+}
+
+test("hard disk without media data block") {
+    let one = [TestPartition(cylinder: 0, head: 0, cylinders: 60, heads: 4, name: "ONLY")]
+    let hdv = try HDVImage(bytes: makeHardDisk(cylinders: 60, heads: 4, one, mediaBlock: false))
+    let found = HardDiskPartition.find(in: hdv)
+    expect(found.count == 1 && found.first?.heads == 4 && found.first?.cylinders == 60)
+    let v = try LSDOSVolume(image: .hdv(hdv))          // opens the first partition
+    expect(v.diskName == "ONLY" && v.partition != nil)
+}
+
+test("hard disk write, read, remove") {
+    let image = try DiskImage(data: Data(makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true)))
+    guard case .hdv(let hdv) = image else { return expect(false, "not HDV") }
+    let found = HardDiskPartition.find(in: hdv)
+    for p in found {
+        var v = try LSDOSVolume(image: image, partition: p)
+        let free = v.freeGranules
+        let data = bytes(70_000, seed: UInt8(p.headOffset + 3))
+        let e = try v.addFile(named: "BIG/DAT", data: data)
+        expect(v.read(e) == data, p.name)
+        expect(v.check().isEmpty, "\(p.name): \(v.check())")
+        // reopened from the bytes, and the other partitions are untouched
+        let again = try DiskImage(data: v.image.data)
+        guard case .hdv(let h2) = again else { return expect(false) }
+        for q in HardDiskPartition.find(in: h2) {
+            let w = try LSDOSVolume(image: again, partition: q)
+            expect((w.entry(named: "BIG/DAT") != nil) == (q == p), "\(p.name) -> \(q.name)")
+            if q == p { expect(w.entry(named: "BIG/DAT").map(w.read) == data) }
+        }
+        try v.remove(v.entry(named: "BIG/DAT")!)
+        expect(v.freeGranules == free && v.check().isEmpty)
+    }
+}
+
+test("truncated hard disk image grows when written") {
+    var full = makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true)
+    full.removeLast(full.count - (256 + 120 * 4 * 32 * 256))     // HARDD's GAT is on 116
+    let image = try DiskImage(data: Data(full))
+    guard case .hdv(let hdv) = image else { return expect(false) }
+    expect(hdv.cylinders == 120)
+    let found = HardDiskPartition.find(in: hdv)
+    guard found.count == 4 else { return expect(false, "\(found.map(\.name))") }
+    let p = found[3]
+    var v = try LSDOSVolume(image: image, partition: p)
+    let data = bytes(900_000)
+    let e = try v.addFile(named: "FILL/DAT", data: data)
+    expect(v.read(e) == data)
+    guard case .hdv(let grown) = v.image else { return expect(false) }
+    expect(grown.cylinders > 120)
+    let w = try LSDOSVolume(image: .hdv(try HDVImage(bytes: grown.bytes)), partition: p)
+    expect(w.entry(named: "FILL/DAT").map(w.read) == data)
+}
+
+// Real hard disk images, if given: TRSDISK_HARDDISKS=path:path swift run diskkit-tests
+for path in (ProcessInfo.processInfo.environment["TRSDISK_HARDDISKS"] ?? "").split(separator: ":") {
+    test("hard disk \(URL(fileURLWithPath: String(path)).lastPathComponent)") {
+        let image = try DiskImage(data: Data(contentsOf: URL(fileURLWithPath: String(path))))
+        guard case .hdv(let hdv) = image else { return expect(false, "not HDV") }
+        let found = HardDiskPartition.find(in: hdv)
+        expect(!found.isEmpty, "no partitions")
+        for p in found {
+            let v = try LSDOSVolume(image: image, partition: p)
+            print("     \(p.name.isEmpty ? "-" : p.name) (\(p.location)): \(v.entries.count) files, \(v.freeBytes / 1024)K free")
+            expect(v.check().isEmpty, "\(p.name): \(v.check())")
+        }
+    }
 }
 
 print(failures == 0 ? "\nall tests passed" : "\n\(failures) failure(s)")

@@ -97,13 +97,14 @@ struct AllocationView: View {
     }
 }
 
-/// Raw sector viewer.
+/// Raw sector viewer. On a hard disk it shows the sectors of the partition
+/// as LS-DOS numbers them.
 struct SectorView: View {
     @ObservedObject var document: DiskDocument
     @State private var address: SectorAddress?
 
     var body: some View {
-        let all = document.image.addresses
+        let all = document.volume?.logicalAddresses ?? document.image.addresses
         let current = address.flatMap { all.contains($0) ? $0 : nil } ?? all.first
         VStack(alignment: .leading, spacing: 10) {
             if let a = current {
@@ -133,7 +134,7 @@ struct SectorView: View {
                     Spacer()
                     Text(role(a)).foregroundStyle(.secondary)
                 }
-                let data = document.image.read(a) ?? []
+                let data = document.volume?.readLogical(a) ?? document.image.read(a) ?? []
                 ScrollView {
                     Text(HexDump.lines(data, base: 0).joined(separator: "\n"))
                         .font(.system(size: 12, design: .monospaced))
@@ -144,7 +145,7 @@ struct SectorView: View {
                 .background(.background)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 Text("\(data.count) bytes, \(document.image.isDoubleDensity(a) ? "double" : "single") density"
-                     + crcNote(a))
+                     + crcNote(a) + physicalNote(a))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
@@ -165,6 +166,13 @@ struct SectorView: View {
         case 1: return "HIT (hash index table)"
         default: return "Directory sector \(n - 2)"
         }
+    }
+
+    /// Where a partition's sector is on the hard disk
+    func physicalNote(_ a: SectorAddress) -> String {
+        guard let v = document.volume, let p = v.partition else { return "" }
+        let ph = p.physical(cylinder: a.cylinder, sector: a.head * v.geometry.sectorsPerTrack + a.sector)
+        return " — on the hard disk: cylinder \(ph.cylinder), head \(ph.head), sector \(ph.sector)"
     }
 
     func crcNote(_ a: SectorAddress) -> String {
@@ -195,7 +203,15 @@ struct InfoView: View {
         Form {
             Section("Image") {
                 LabeledContent("Format", value: document.image.formatName)
-                LabeledContent("Sectors", value: "\(document.image.addresses.count)")
+                LabeledContent("Sectors", value: "\(document.image.sectorCount)")
+                if case .hdv(let h) = document.image {
+                    LabeledContent("Geometry", value: "\(h.cylinders) cylinders, \(h.heads) heads, 32 sectors per track")
+                    LabeledContent("Partitions", value: "\(document.partitions.count)")
+                    if let p = document.partition {
+                        LabeledContent("This partition", value: p.location
+                                       + (p.doubleCylinders ? ", two physical cylinders per cylinder" : ""))
+                    }
+                }
                 if case .dmk(let d) = document.image {
                     LabeledContent("Tracks in image", value: "\(d.trackCount), \(d.sides == 1 ? "single" : "double") sided")
                     LabeledContent("Track length", value: "\(d.trackLength) bytes")
@@ -242,6 +258,9 @@ struct InfoView: View {
         .formStyle(.grouped)
         .navigationTitle("Disk Info")
         .onAppear { name = document.volume?.diskName ?? "" }
-        .onChange(of: document.image.data) { problems = nil }
+        .onChange(of: document.version) {
+            problems = nil
+            name = document.volume?.diskName ?? ""
+        }
     }
 }

@@ -1,8 +1,18 @@
 # TRSDisk
 
-A Mac app for TRS-80 virtual floppies, in the spirit of TRSTOOLS. It
-creates, opens, shows and edits LS-DOS 6 / LDOS disks in DMK format; JV3
-images can be opened and edited too.
+A Mac app for TRS-80 virtual floppies and hard disks, in the spirit of
+TRSTOOLS. It creates, opens, shows and edits LS-DOS 6 / LDOS disks in DMK
+format; JV3 images and HDV hard disks can be opened and edited too.
+
+- **Start:** a welcome window with New Disk, Open Disk and the recently
+  opened images. The New Disk sheet has a Cancel button.
+- **Hard disks:** HDV images as used by trs80gp, xtrs, sdltrs and FreHD
+  (`hard4-0`, `.hdv`). The LS-DOS/LDOS partitions are found from their boot
+  sectors and GATs (with or without the media data block, split by cylinder
+  or by head, also with two physical cylinders per logical one); a picker
+  in the sidebar chooses one. Images that end early grow when written.
+  Undo keeps 10 steps for a hard disk, since every step is a whole image.
+  Creating a new hard disk image is not supported yet.
 
 - **Files:** directory with size, date, attributes and protection. Drag
   files in from the Finder to add them, and drag rows out to the Finder to

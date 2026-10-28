@@ -147,12 +147,37 @@ public enum GranuleState: Sendable, Equatable {
 public struct LSDOSVolume: Sendable {
     public internal(set) var image: DiskImage
     public let geometry: Geometry
+    /// The logical drive on a hard disk; nil for a floppy
+    public let partition: HardDiskPartition?
 
     /// Directory sectors that hold entries (the HIT can address 32 at most)
     public var entrySectors: Int
 
-    public init(image: DiskImage) throws {
+    /// The file system of one partition of a hard disk.
+    public init(image: DiskImage, partition p: HardDiskPartition) throws {
         self.image = image
+        partition = p
+        geometry = Geometry(cylinders: p.cylinders, sides: p.sides, sectorsPerTrack: p.sectorsPerTrack,
+                            firstSector: 0, granulesPerTrack: p.granulesPerTrack,
+                            directoryCylinder: p.directoryCylinder, doubleDensity: true)
+        // the directory is as long as DIR/SYS, not the whole cylinder
+        entrySectors = min(geometry.sectorsPerCylinder - 2, 32)
+        guard let dirsys = rawEntry(1), dirsys[0] & 0x10 != 0,
+              Self.text(dirsys[5..<13]) == "DIR", Self.text(dirsys[13..<16]) == "SYS"
+        else { throw LSDOSError.notLSDOS }
+        let sectors = Int(dirsys[20]) | Int(dirsys[21]) << 8
+        entrySectors = min(entrySectors, max(2, sectors - 2))
+    }
+
+    /// The file system of a floppy, or of the first partition of a hard disk.
+    public init(image: DiskImage) throws {
+        if case .hdv(let h) = image {
+            guard let p = HardDiskPartition.find(in: h).first else { throw LSDOSError.notLSDOS }
+            self = try LSDOSVolume(image: image, partition: p)
+            return
+        }
+        self.image = image
+        partition = nil
         guard let t0 = image.addresses.filter({ $0.cylinder == 0 && $0.head == 0 }).first,
               let boot = image.read(t0), boot.count >= 3 else { throw LSDOSError.notLSDOS }
         let first = t0.sector
@@ -186,9 +211,30 @@ public struct LSDOSVolume: Sendable {
 
     // MARK: sectors
 
+    /// Image address of sector n of a cylinder (sectors counted over all
+    /// sides, from 0)
     func address(cylinder: Int, logical n: Int) -> SectorAddress {
-        SectorAddress(cylinder: cylinder, head: n / geometry.sectorsPerTrack,
-                      sector: n % geometry.sectorsPerTrack + geometry.firstSector)
+        if let partition { return partition.physical(cylinder: cylinder, sector: n) }
+        return SectorAddress(cylinder: cylinder, head: n / geometry.sectorsPerTrack,
+                             sector: n % geometry.sectorsPerTrack + geometry.firstSector)
+    }
+
+    /// The volume's sectors as LS-DOS numbers them: cylinder, side and
+    /// sector. For a floppy these are the image's own addresses.
+    public var logicalAddresses: [SectorAddress] {
+        guard partition != nil else { return image.addresses }
+        let g = geometry
+        return (0..<g.cylinders).flatMap { c in
+            (0..<g.sides).flatMap { s in
+                (0..<g.sectorsPerTrack).map { SectorAddress(cylinder: c, head: s, sector: $0) }
+            }
+        }
+    }
+
+    /// Reads a sector by its logical address (see `logicalAddresses`)
+    public func readLogical(_ a: SectorAddress) -> [UInt8]? {
+        guard partition != nil else { return image.read(a) }
+        return image.read(address(cylinder: a.cylinder, logical: a.head * geometry.sectorsPerTrack + a.sector))
     }
 
     func sector(_ cylinder: Int, _ n: Int) -> [UInt8] {

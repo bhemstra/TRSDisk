@@ -21,6 +21,7 @@ enum Pane: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @ObservedObject var document: DiskDocument
+    @Environment(\.undoManager) private var undo
     @State private var pane: Pane? = .files
     @State private var selection = Set<Int>()
 
@@ -29,7 +30,10 @@ struct ContentView: View {
             List(Pane.allCases, selection: $pane) { p in
                 Label(p.rawValue, systemImage: p.icon).tag(p)
             }
-            .navigationSplitViewColumnWidth(min: 150, ideal: 170)
+            .navigationSplitViewColumnWidth(min: 170, ideal: 190)
+            .safeAreaInset(edge: .top) {
+                if !document.partitions.isEmpty { PartitionPicker(document: document) }
+            }
             .safeAreaInset(edge: .bottom) { FreeSpaceFooter(document: document) }
         } detail: {
             switch pane ?? .files {
@@ -42,6 +46,33 @@ struct ContentView: View {
         .sheet(isPresented: $document.needsSetup) {
             NewDiskSheet(document: document)
         }
+        // file selections are per partition (directory entry codes)
+        .onChange(of: document.partition) { selection = [] }
+        // every undo step holds a whole image, which for a hard disk is up
+        // to 40MB
+        .onAppear { if document.image.isHardDisk { undo?.levelsOfUndo = 10 } }
+    }
+}
+
+/// Chooses the logical drive of a hard disk.
+struct PartitionPicker: View {
+    @ObservedObject var document: DiskDocument
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Partition").font(.caption).foregroundStyle(.secondary)
+            Picker("Partition", selection: $document.partition) {
+                ForEach(Array(document.partitions.enumerated()), id: \.element.id) { i, p in
+                    Text("\(i + 1). \(p.name.isEmpty ? "(no name)" : p.name)").tag(Optional(p))
+                }
+            }
+            .labelsHidden()
+            if let p = document.partition {
+                Text(p.location).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }
 
@@ -98,6 +129,11 @@ struct NewDiskSheet: View {
             if let error { Text(error).foregroundStyle(.red) }
             HStack {
                 Spacer()
+                Button("Cancel", role: .cancel) {
+                    // closes the new, untitled document without asking
+                    NSApp.keyWindow?.sheetParent?.close()
+                }
+                .keyboardShortcut(.cancelAction)
                 Button("Create") {
                     do {
                         try document.format(cylinders: cylinders, sides: sides, name: name, undo: nil)

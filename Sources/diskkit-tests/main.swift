@@ -116,6 +116,34 @@ for (c, s) in [(40, 1), (40, 2), (80, 1), (80, 2), (35, 1)] {
         expect(v.check().isEmpty, "\(v.check())")
         let again = try LSDOSVolume(image: DiskImage(data: v.image.data))
         expect(again.geometry == v.geometry)
+        // the directory cylinder has the F8 data mark, as FORMAT writes it
+        guard case .dmk(let d) = v.image else { return expect(false) }
+        for a in d.addresses {
+            expect(d.dataMark(a) == (a.cylinder == c / 2 ? 0xF8 : 0xFB), "\(a)")
+        }
+    }
+}
+
+test("repair directory data marks") {
+    var v = try LSDOSVolume.format(cylinders: 40, sides: 2, name: "T")
+    try v.addFile(named: "A/TXT", data: bytes(5000))
+    guard case .dmk(var d) = v.image else { return expect(false) }
+    // a disk as the old DiskKit formatted it: FB on the directory cylinder
+    for a in d.addresses where a.cylinder == 20 { try d.setDataMark(a, 0xFB) }
+    expect(d.addresses.allSatisfy { d.dataCRCIsValid($0) })
+    var old = try LSDOSVolume(image: .dmk(d))
+    expect(old.check().contains { $0.contains("F8") }, "\(old.check())")
+    expect(try old.repairDirectoryMarks() == 36)
+    expect(old.check().isEmpty, "\(old.check())")
+    expect(old.image.data == v.image.data)
+    expect(try old.repairDirectoryMarks() == 0)
+}
+
+if haveImages {
+    test("distribution disks pass the data mark check") {
+        for name in ["LD4-631L.DSK", "L631BIN.DSK", "L631NEW.DSK"] {
+            expect(try loadImage(name).check().isEmpty, name)
+        }
     }
 }
 
@@ -134,6 +162,23 @@ test("add, read, remove") {
     expect(v.entry(named: "DATA/BIN") == nil)
     expect(v.freeGranules == free)
     expect(v.check().isEmpty)
+}
+
+test("replace keeps attributes") {
+    var v = try LSDOSVolume.format(cylinders: 40, sides: 1, name: "T")
+    var e = try v.addFile(named: "REC/DAT", data: bytes(3000))
+    try v.setAttributes(e, system: false, invisible: true, protection: 5)
+    e = v.entry(named: "REC/DAT")!
+    let free = v.freeGranules
+    let r = try v.replaceFile(e, data: bytes(9000, seed: 7))
+    expect(r.fileName == "REC/DAT" && v.read(r) == bytes(9000, seed: 7))
+    expect(r.isInvisible && r.protection == 5)
+    expect(v.freeGranules == free - 4)            // 12 sectors -> 36 sectors
+    expect(v.check().isEmpty, "\(v.check())")
+    // too big: the disk stays as it was
+    let before = v.image.data
+    expectError(LSDOSError.diskFull) { try v.replaceFile(r, data: bytes(400_000)) }
+    expect(v.image.data == before)
 }
 
 test("empty and boundary sizes") {

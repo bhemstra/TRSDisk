@@ -111,6 +111,21 @@ public struct DMKImage: Sendable {
         }
     }
 
+    /// The data address mark of a sector: FB for normal data, F8 ("deleted
+    /// data") for the LS-DOS directory, which SYS reads as system sectors.
+    public func dataMark(_ a: SectorAddress) -> UInt8? {
+        locations[a]?.dam
+    }
+
+    /// Changes the data address mark of a sector; the data CRC follows.
+    public mutating func setDataMark(_ a: SectorAddress, _ dam: UInt8) throws {
+        guard var l = locations[a], let data = read(a) else { throw DiskImageError.noSuchSector(a) }
+        for k in 0..<l.step { bytes[l.dataOffset - l.step + k] = dam }
+        l.dam = dam
+        locations[a] = l
+        try write(a, data)
+    }
+
     /// True when the stored data CRC of the sector is correct.
     public func dataCRCIsValid(_ a: SectorAddress) -> Bool {
         guard let l = locations[a], let data = read(a) else { return false }
@@ -121,7 +136,10 @@ public struct DMKImage: Sendable {
 
     /// Builds an unformatted-looking image: every track formatted as MFM with
     /// 256 byte sectors in the given physical order, filled with `fill`.
+    /// The sectors of `directoryCylinder` get the F8 data mark, as LS-DOS
+    /// FORMAT writes them.
     public static func blank(cylinders: Int, sides: Int, sectorOrder: [Int],
+                             directoryCylinder: Int? = nil,
                              fill: [UInt8] = [0x6D, 0xB6],
                              trackLength: Int = 0x1900) -> DMKImage {
         var image = [UInt8](repeating: 0, count: 16)
@@ -133,7 +151,8 @@ public struct DMKImage: Sendable {
         for c in 0..<cylinders {
             for h in 0..<sides {
                 image += mfmTrack(cylinder: c, head: h, sectorOrder: sectorOrder,
-                                  data: data, length: trackLength)
+                                  data: data, dam: c == directoryCylinder ? 0xF8 : 0xFB,
+                                  length: trackLength)
             }
         }
         return try! DMKImage(bytes: image)
@@ -141,7 +160,7 @@ public struct DMKImage: Sendable {
 
     /// One MFM track laid out like LS-DOS FORMAT's 5" double density table.
     static func mfmTrack(cylinder: Int, head: Int, sectorOrder: [Int],
-                         data: [UInt8], length: Int) -> [UInt8] {
+                         data: [UInt8], dam: UInt8 = 0xFB, length: Int) -> [UInt8] {
         var ptrs = [UInt8](repeating: 0, count: 128)
         var t = [UInt8](repeating: 0x4E, count: 32)
         for (i, s) in sectorOrder.enumerated() {
@@ -153,8 +172,8 @@ public struct DMKImage: Sendable {
             let idcrc = CRC16.ccitt([0xA1, 0xA1, 0xA1] + id)
             t += id + [UInt8(idcrc >> 8), UInt8(idcrc & 0xFF)]
             t += [UInt8](repeating: 0x4E, count: 22) + [UInt8](repeating: 0x00, count: 12)
-            t += [0xA1, 0xA1, 0xA1, 0xFB] + data
-            let dcrc = CRC16.ccitt([0xA1, 0xA1, 0xA1, 0xFB] + data)
+            t += [0xA1, 0xA1, 0xA1, dam] + data
+            let dcrc = CRC16.ccitt([0xA1, 0xA1, 0xA1, dam] + data)
             t += [UInt8(dcrc >> 8), UInt8(dcrc & 0xFF)]
             t += [UInt8](repeating: 0x4E, count: 24)
         }

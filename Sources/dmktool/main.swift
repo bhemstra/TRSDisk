@@ -9,6 +9,7 @@ import Foundation
 //   dmktool rm  IMAGE FILE/EXT
 //   dmktool new IMAGE CYLINDERS SIDES [NAME]
 //   dmktool check IMAGE
+//   dmktool fix IMAGE      (directory data marks, see LSDOSVolume.repairDirectoryMarks)
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -36,7 +37,7 @@ func file(_ v: LSDOSVolume, _ name: String) -> DirectoryEntry {
 
 var args = Array(CommandLine.arguments.dropFirst())
 guard args.count >= 2 else {
-    fail("usage: dmktool ls|get|put|rm|new|check IMAGE ...")
+    fail("usage: dmktool ls|get|put|rm|new|check|fix IMAGE ...")
 }
 let cmd = args.removeFirst(), path = args.removeFirst()
 
@@ -79,6 +80,11 @@ do {
         problems.forEach { print($0) }
         print(problems.isEmpty ? "OK" : "\(problems.count) problem(s)")
         exit(problems.isEmpty ? 0 : 1)
+    case "fix":
+        var v = open(path)
+        let n = try v.repairDirectoryMarks()
+        if n > 0 { save(v, path) }
+        print(n == 0 ? "nothing to fix" : "gave \(n) directory sector(s) the F8 data mark")
     default:
         fail("unknown command \(cmd)")
     }

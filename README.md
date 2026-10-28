@@ -23,7 +23,7 @@ images can be opened and edited too.
 ## Building (Command Line Tools are enough, no Xcode)
 
 ```
-Scripts/make-app.sh             # dist/TRSDisk.app and dist/dmktool
+Scripts/make-app.sh             # dist/TRSDisk.app, dist/dmktool (and dist/dmkfs)
 Scripts/make-app.sh --install   # also copies the app to ~/Applications
 swift run diskkit-tests         # tests (uses the images in ../TRS80_LSDOS631L)
 ```
@@ -43,7 +43,43 @@ dmktool put   DISK.DSK hostfile [FILE/EXT]
 dmktool rm    DISK.DSK FILE/EXT
 dmktool new   DISK.DSK 40 1 [NAME]
 dmktool check DISK.DSK
+dmktool fix   DISK.DSK
 ```
+
+`fix` gives the directory sectors the F8 data mark that LS-DOS needs
+("GAT read error" otherwise). Disks made with `new` or File > New before
+October 28, 2026 lack it.
+
+## dmkfs
+
+Mounts a disk image as a volume in the Finder, through
+[FUSE-T](https://www.fuse-t.org) (no kernel extension). `make-app.sh`
+builds it when FUSE-T is installed.
+
+```
+dmkfs [-r] [-f] [-d] DISK.DSK MOUNTPOINT
+umount MOUNTPOINT
+```
+
+- Files appear as `NAME.EXT`; names are matched without regard to case.
+  New names must be valid LS-DOS names (8.3, letters and digits, starting
+  with a letter), otherwise you get "Invalid argument".
+- A changed file is written to the image as soon as it is saved or closed.
+  Each change rewrites the whole image file. Attributes, protection, LRL
+  and the update password of a file stay as they were.
+- When a file does not fit, nothing of it stays on the disk: a new file
+  disappears again, an existing one keeps what it had. A new file goes on
+  the disk once it has data (the Finder creates the file before it finds
+  out that it does not fit); until then, and if it stays empty, it is only
+  in memory and gone after unmounting.
+- System files (BOOT/SYS, DIR/SYS, SYS0-SYS13, ...) are read only.
+- Write protected DMK images (and `-r`) are mounted read only.
+- Names starting with a dot (`.DS_Store`, `._` AppleDouble files with the
+  Finder's metadata) are kept in memory only and are gone after unmounting.
+- `-f` keeps dmkfs in the foreground, `-d` also prints every FUSE call.
+
+Do not let an emulator write to the image while it is mounted: dmkfs
+does not see such changes, and its next write overwrites them.
 
 ## Structure
 
@@ -51,6 +87,7 @@ dmktool check DISK.DSK
   the LS-DOS file system (directory, HIT hash, GAT, extents and FXDEs,
   6.3.1 Level L dates up to 2079, FORMAT)
 - `Sources/TRSDisk`: the SwiftUI app (DocumentGroup)
+- `Sources/dmkfs`: the FUSE file system, `Sources/CFuseT`: FUSE-T headers
 - `Sources/dmktool`, `Sources/diskkit-tests`
 
 The data disk boot sector comes from LS-DOS 6.3.1 FORMAT, © MISOSYS, Inc.

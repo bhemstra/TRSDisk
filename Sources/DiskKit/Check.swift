@@ -42,7 +42,31 @@ extension LSDOSVolume {
             if !bad.isEmpty {
                 problems.append("\(bad.count) sector(s) with a bad data CRC, first \(bad[0])")
             }
+            let marks = directoryWithoutF8(d)
+            if !marks.isEmpty {
+                problems.append("\(marks.count) directory sector(s) without the F8 data mark, first \(marks[0]) (LS-DOS: GAT read error)")
+            }
         }
         return problems
+    }
+
+    /// Double density directory sectors whose data mark is not F8
+    func directoryWithoutF8(_ d: DMKImage) -> [SectorAddress] {
+        d.addresses.filter {
+            $0.cylinder == geometry.directoryCylinder && $0.head < geometry.sides
+                && d.isDoubleDensity($0) && d.dataMark($0) != 0xF8
+        }
+    }
+
+    /// Gives every directory sector the F8 data mark LS-DOS expects (disks
+    /// formatted by DiskKit before this was fixed have FB). Returns the
+    /// number of sectors changed.
+    @discardableResult
+    public mutating func repairDirectoryMarks() throws -> Int {
+        guard case .dmk(var d) = image else { return 0 }
+        let marks = directoryWithoutF8(d)
+        for a in marks { try d.setDataMark(a, 0xF8) }
+        image = .dmk(d)
+        return marks.count
     }
 }

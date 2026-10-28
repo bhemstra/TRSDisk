@@ -145,7 +145,7 @@ public enum GranuleState: Sendable, Equatable {
 }
 
 public struct LSDOSVolume: Sendable {
-    public private(set) var image: DiskImage
+    public internal(set) var image: DiskImage
     public let geometry: Geometry
 
     /// Directory sectors that hold entries (the HIT can address 32 at most)
@@ -371,6 +371,10 @@ public struct LSDOSVolume: Sendable {
         }
     }
 
+    /// Free directory entries (a file with more than four extents needs more
+    /// than one)
+    public var freeEntries: Int { freeSlots().count }
+
     /// Adds a file. Fails when the name exists; remove the old one first.
     @discardableResult
     public mutating func addFile(named spec: String, data: [UInt8],
@@ -475,6 +479,24 @@ public struct LSDOSVolume: Sendable {
         g.replaceSubrange(0..<geo.cylinders, with: gatBytes[0..<geo.cylinders])
         try putSector(geo.directoryCylinder, 0, g)
         return entries.first { $0.dec == slots[0] }!
+    }
+
+    /// Replaces the contents of a file, keeping its name, attributes, record
+    /// length and update password. Nothing changes when the new data does
+    /// not fit.
+    @discardableResult
+    public mutating func replaceFile(_ old: DirectoryEntry, data: [UInt8],
+                                     date: FileDate = FileDate(Date())) throws -> DirectoryEntry {
+        var v = self
+        try v.remove(old)
+        let e = try v.addFile(named: old.fileName, data: data, date: date)
+        var raw = e.raw
+        raw[0] = (raw[0] & 0x90) | (old.raw[0] & 0x6F)              // S, P, I, protection
+        raw[4] = old.raw[4]                                          // LRL
+        raw[16] = old.raw[16]; raw[17] = old.raw[17]                 // update password
+        try v.putEntry(e.dec, raw)
+        self = v
+        return entries.first { $0.dec == e.dec }!
     }
 
     /// Removes a file the way SYS10 does: free its granules, clear the "in

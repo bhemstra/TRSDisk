@@ -20,6 +20,12 @@ fi
 
 swift build -c release --scratch-path "$BUILD" --product TRSDisk
 swift build -c release --scratch-path "$BUILD" --product dmktool
+# dmkfs needs FUSE-T (https://www.fuse-t.org)
+FUSE=no
+if [ -f /usr/local/lib/libfuse-t.dylib ]; then
+    swift build -c release --scratch-path "$BUILD" --product dmkfs
+    FUSE=yes
+fi
 BIN="$(swift build -c release --scratch-path "$BUILD" --show-bin-path)"
 
 # Assemble and sign outside iCloud Drive: its extended attributes make
@@ -43,6 +49,12 @@ rm -rf dist/TRSDisk.app
 ditto --norsrc --noextattr "$APP" dist/TRSDisk.app
 cp "$BIN/dmktool" dist/dmktool
 echo "built dist/TRSDisk.app and dist/dmktool"
+if [ $FUSE = yes ]; then
+    cp "$BIN/dmkfs" dist/dmkfs
+    echo "built dist/dmkfs"
+else
+    echo "FUSE-T is not installed: skipped dmkfs"
+fi
 
 if [ "$1" = "--install" ]; then
     mkdir -p "$HOME/Applications"

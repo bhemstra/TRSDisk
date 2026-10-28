@@ -33,7 +33,8 @@ extension LSDOSVolume {
         let gpc = gpt * sides
         let dircyl = cylinders / 2
         var image = DiskImage.dmk(DMKImage.blank(cylinders: cylinders, sides: sides,
-                                                  sectorOrder: ddInterleave))
+                                                  sectorOrder: ddInterleave,
+                                                  directoryCylinder: dircyl))
         func put(_ c: Int, _ n: Int, _ data: [UInt8]) throws {
             try image.write(SectorAddress(cylinder: c, head: n / spt, sector: n % spt), data)
         }

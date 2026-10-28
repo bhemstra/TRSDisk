@@ -127,18 +127,78 @@ for (c, s) in [(40, 1), (40, 2), (80, 1), (80, 2), (35, 1)] {
 }
 
 test("repair directory data marks") {
-    var v = try LSDOSVolume.format(cylinders: 40, sides: 2, name: "T")
-    try v.addFile(named: "A/TXT", data: bytes(5000))
-    guard case .dmk(var d) = v.image else { return expect(false) }
-    // a disk as the old DiskKit formatted it: FB on the directory cylinder
-    for a in d.addresses where a.cylinder == 20 { try d.setDataMark(a, 0xFB) }
-    expect(d.addresses.allSatisfy { d.dataCRCIsValid($0) })
-    var old = try LSDOSVolume(image: .dmk(d))
-    expect(old.check().contains { $0.contains("F8") }, "\(old.check())")
-    expect(try old.repairDirectoryMarks() == 36)
-    expect(old.check().isEmpty, "\(old.check())")
-    expect(old.image.data == v.image.data)
-    expect(try old.repairDirectoryMarks() == 0)
+    // DIR/SYS has 18 records on a single sided disk, 34 of 36 on a double sided one
+    for (sides, records) in [(1, 18), (2, 34)] {
+        var v = try LSDOSVolume.format(cylinders: 40, sides: sides, name: "T")
+        try v.addFile(named: "A/TXT", data: bytes(5000))
+        guard case .dmk(var d) = v.image else { return expect(false) }
+        // a disk as the old DiskKit formatted it: FB on the directory cylinder
+        for a in d.addresses where a.cylinder == 20 { try d.setDataMark(a, 0xFB) }
+        expect(d.addresses.allSatisfy { d.dataCRCIsValid($0) })
+        var old = try LSDOSVolume(image: .dmk(d))
+        expect(old.check().contains { $0.contains("F8") }, "\(old.check())")
+        expect(try old.repairDirectoryMarks() == records, "\(sides) side(s)")
+        expect(old.check().isEmpty, "\(old.check())")
+        if sides == 1 { expect(old.image.data == v.image.data) }
+        expect(try old.repairDirectoryMarks() == 0)
+    }
+}
+
+// MARK: 8" disks (Model II)
+
+for sides in [1, 2] {
+    test("8 inch format, \(sides) side(s)") {
+        var v = try LSDOSVolume.format(cylinders: 77, sides: sides, name: "M2", size: .eightInch)
+        let g = v.geometry
+        expect(g.cylinders == 77 && g.sides == sides && g.sectorsPerTrack == 30)
+        expect(g.directoryCylinder == 38 && g.granulesPerTrack == 3 && g.sectorsPerGranule == 10)
+        expect(v.entries.map(\.fileName) == ["BOOT/SYS", "DIR/SYS"])
+        expect(v.entrySectors == (sides == 1 ? 28 : 32))
+        // everything free except the boot granule and the directory cylinder
+        expect(v.freeBytes == ((77 - 1) * 3 * sides - 1) * 2560)
+        expect(v.check().isEmpty, "\(v.check())")
+        guard case .dmk(let d) = v.image else { return expect(false) }
+        expect(d.trackLength == 0x2930 && d.trackCount == 77)
+        let f8 = d.addresses.filter { d.dataMark($0) == 0xF8 }
+        expect(f8.count == (sides == 1 ? 30 : 34) && f8.allSatisfy { $0.cylinder == 38 })
+        let data = bytes(200_000)
+        let e = try v.addFile(named: "BIG/DAT", data: data)
+        expect(v.read(e) == data && v.check().isEmpty)
+    }
+}
+
+test("8 inch sector skew") {
+    expect(LSDOSVolume.dd8Order(cylinder: 0, head: 0, sides: 1).prefix(4) == [0, 10, 20, 1])
+    // as measured on disks that trs80gp's LS-DOS 6.3.1 FORMAT made
+    for (c, h, sides, first) in [(1, 0, 1, 4), (2, 0, 1, 8), (38, 0, 1, 2), (76, 0, 1, 4),
+                                 (0, 1, 2, 10), (1, 0, 2, 14), (38, 0, 2, 24), (76, 1, 2, 29)] {
+        expect(LSDOSVolume.dd8Order(cylinder: c, head: h, sides: sides).first == first, "\(c)/\(h)")
+    }
+}
+
+// Reference disks formatted by FORMAT in trs80gp (Model II, LS-DOS 6.3.1A,
+// date 10/10/88): TRSDISK_M2REF=folder with trs80-disk1-0.dsk (NAME="DATA8",
+// drive 1) and trs80-disk2-1.dsk (NAME="DATA8DS",SIDES=2, drive 2)
+if let ref = ProcessInfo.processInfo.environment["TRSDISK_M2REF"] {
+    for (file, sides, name, drive) in [("trs80-disk1-0.dsk", 1, "DATA8", 1), ("trs80-disk2-1.dsk", 2, "DATA8DS", 2)] {
+        test("8 inch format as FORMAT: \(file)") {
+            let real = [UInt8](try Data(contentsOf: URL(fileURLWithPath: ref).appendingPathComponent(file)))
+            let v = try LSDOSVolume.format(cylinders: 77, sides: sides, name: name, size: .eightInch,
+                                           date: FileDate(year: 1988, month: 10, day: 10))
+            guard case .dmk(var mine) = v.image else { return expect(false) }
+            // the drive FORMAT ran in is in the media data block (DCT+4): 1 here
+            if drive != 1 {
+                for a in [SectorAddress(cylinder: 0, head: 0, sector: 3), SectorAddress(cylinder: 38, head: 0, sector: 0)] {
+                    var gat = mine.read(a)!
+                    gat[0xFA] = gat[0xFA] & 0xF0 | UInt8(1 << drive)
+                    try mine.write(a, gat)
+                }
+            }
+            expect(mine.bytes.count == real.count, "size \(mine.bytes.count) vs \(real.count)")
+            let diff = zip(mine.bytes, real).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
+            expect(diff.isEmpty, "\(diff.count) bytes differ, first at \(diff.first ?? 0)")
+        }
+    }
 }
 
 if haveImages {

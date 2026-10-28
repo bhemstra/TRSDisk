@@ -13,6 +13,9 @@ format; JV3 images and HDV hard disks can be opened and edited too.
   in the sidebar chooses one. Images that end early grow when written.
   Undo keeps 10 steps for a hard disk, since every step is a whole image.
   Creating a new hard disk image is not supported yet.
+- **8" disks:** Model II/12/16 disks of LS-DOS 6.3.1 (77 tracks, 30 sectors
+  of 256 bytes, one or two sides), including system disks with their
+  single density boot track.
 
 - **Files:** directory with size, date, attributes and protection. Drag
   files in from the Finder to add them, and drag rows out to the Finder to
@@ -26,9 +29,11 @@ format; JV3 images and HDV hard disks can be opened and edited too.
   and CRC errors flagged.
 - **Disk Info:** geometry, free space, disk name, and a consistency check
   (HIT, GAT, double allocation, CRCs).
-- **New disk:** File > New asks for 35/40/80 tracks and one or two sides,
-  and creates a data disk exactly as LS-DOS 6.3.1 FORMAT does (GAT, HIT,
-  BOOT/SYS, DIR/SYS, Media Data Block, interleave).
+- **New disk:** File > New asks for 5¼" (35/40/80 tracks) or 8" (77
+  tracks) and one or two sides, and creates a data disk exactly as LS-DOS
+  6.3.1 FORMAT does (GAT, HIT, BOOT/SYS, DIR/SYS, Media Data Block,
+  interleave; for 8" also the track skew, checked byte for byte against
+  disks formatted in trs80gp).
 
 ## Building (Command Line Tools are enough, no Xcode)
 
@@ -36,6 +41,8 @@ format; JV3 images and HDV hard disks can be opened and edited too.
 Scripts/make-app.sh             # dist/TRSDisk.app, dist/dmktool (and dist/dmkfs)
 Scripts/make-app.sh --install   # also copies the app to ~/Applications
 swift run diskkit-tests         # tests (uses the images in ../TRS80_LSDOS631L)
+# more tests on images of your own: TRSDISK_HARDDISKS=hd1:hd2 (HDV) and
+# TRSDISK_M2REF=folder (8" disks formatted in trs80gp, see the test source)
 ```
 
 Without Xcode the script builds against the macOS 26 SDK: in the macOS 27
@@ -51,12 +58,12 @@ dmktool ls    DISK.DSK
 dmktool get   DISK.DSK FILE/EXT [output]
 dmktool put   DISK.DSK hostfile [FILE/EXT]
 dmktool rm    DISK.DSK FILE/EXT
-dmktool new   DISK.DSK 40 1 [NAME]
+dmktool new   DISK.DSK 40 1 [NAME]     # 77 cylinders: an 8" Model II disk
 dmktool check DISK.DSK
 dmktool fix   DISK.DSK
 ```
 
-`fix` gives the directory sectors the F8 data mark that LS-DOS needs
+`fix` gives the sectors of DIR/SYS the F8 data mark that LS-DOS needs
 ("GAT read error" otherwise). Disks made with `new` or File > New before
 October 28, 2026 lack it.
 

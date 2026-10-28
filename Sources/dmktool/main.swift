@@ -7,7 +7,7 @@ import Foundation
 //   dmktool get IMAGE FILE/EXT [OUTPUT]
 //   dmktool put IMAGE HOSTFILE [FILE/EXT]
 //   dmktool rm  IMAGE FILE/EXT
-//   dmktool new IMAGE CYLINDERS SIDES [NAME]
+//   dmktool new IMAGE CYLINDERS SIDES [NAME]   (77 cylinders: an 8" Model II disk)
 //   dmktool check IMAGE
 //   dmktool fix IMAGE      (directory data marks, see LSDOSVolume.repairDirectoryMarks)
 
@@ -73,7 +73,8 @@ do {
         guard args.count >= 2, let c = Int(args[0]), let s = Int(args[1]) else {
             fail("usage: dmktool new IMAGE CYLINDERS SIDES [NAME]")
         }
-        save(try LSDOSVolume.format(cylinders: c, sides: s, name: args.count > 2 ? args[2] : "DATA"), path)
+        save(try LSDOSVolume.format(cylinders: c, sides: s, name: args.count > 2 ? args[2] : "DATA",
+                                    size: c == 77 ? .eightInch : .fiveInch), path)
     case "check":
         let v = open(path)
         let problems = v.check()

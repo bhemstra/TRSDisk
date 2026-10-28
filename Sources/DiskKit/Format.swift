@@ -1,8 +1,31 @@
 import Foundation
 
+/// The floppies FORMAT makes: 5" for the Model 4 (and III), 8" for the
+/// Model II/12/16 version of LS-DOS 6.3.1.
+public enum DiskSize: Sendable, CaseIterable {
+    case fiveInch
+    case eightInch
+
+    /// Double density sectors (of 256 bytes) per track
+    public var sectorsPerTrack: Int { self == .fiveInch ? 18 : 30 }
+    public var granulesPerTrack: Int { 3 }
+    public var bytesPerGranule: Int { sectorsPerTrack / granulesPerTrack * 256 }
+    /// The cylinder counts FORMAT offers
+    public var cylinderChoices: [Int] { self == .fiveInch ? [35, 40, 80] : [77] }
+}
+
 extension LSDOSVolume {
     /// Physical sector order of LS-DOS FORMAT's 5" double density table
     static let ddInterleave = [0, 9, 1, 10, 2, 11, 3, 12, 4, 13, 5, 14, 6, 15, 7, 16, 8, 17]
+
+    /// Physical sector order of FORMAT's 8" double density table; each track
+    /// starts 12 places further on, and one more after each side
+    static let dd8Interleave = (0..<10).flatMap { [$0, $0 + 10, $0 + 20] }
+
+    public static func dd8Order(cylinder c: Int, head h: Int, sides: Int) -> [Int] {
+        let start = (c * (12 + sides - 1) + h) % 30
+        return Array(dd8Interleave[start...] + dd8Interleave[..<start])
+    }
 
     /// The data disk boot sector written by LS-DOS 6.3.1 FORMAT (assembled
     /// from FORMAT/ASM). Booting it shows "Cannot boot, DATA DISK!".
@@ -22,19 +45,32 @@ extension LSDOSVolume {
         return code + [UInt8](repeating: 0, count: 256 - code.count)
     }()
 
-    /// Creates a new, empty LS-DOS 6.3.1 data disk in DMK format: double
-    /// density, 18 sectors of 256 bytes per track, laid out the way FORMAT
-    /// does it (GAT, HIT, BOOT/SYS and DIR/SYS entries, Media Data Block).
-    public static func format(cylinders: Int, sides: Int, name: String,
+    /// Creates a new, empty LS-DOS 6.3.1 data disk in DMK format, laid out
+    /// the way FORMAT does it (GAT, HIT, BOOT/SYS and DIR/SYS entries, Media
+    /// Data Block): double density, 18 sectors of 256 bytes per track for a
+    /// 5" disk, 30 for an 8" Model II disk (77 cylinders).
+    public static func format(cylinders: Int, sides: Int, name: String, size: DiskSize = .fiveInch,
                               date: FileDate = FileDate(Date()),
                               masterPassword: UInt16 = 0x42E0) throws -> LSDOSVolume {
         precondition((1...2).contains(sides) && (35...96).contains(cylinders))
-        let spt = 18, gpt = 3
+        let spt = size.sectorsPerTrack, gpt = size.granulesPerTrack
         let gpc = gpt * sides
         let dircyl = cylinders / 2
-        var image = DiskImage.dmk(DMKImage.blank(cylinders: cylinders, sides: sides,
-                                                  sectorOrder: ddInterleave,
-                                                  directoryCylinder: dircyl))
+        let dirRecords = min(spt * sides, 34)          // DIR/SYS ERN, as FORMAT
+        let blank: DMKImage
+        switch size {
+        case .fiveInch:
+            // the whole directory cylinder gets F8
+            blank = DMKImage.blank(cylinders: cylinders, sides: sides, layout: .fiveInch,
+                                   sectorOrder: { _, _ in ddInterleave },
+                                   dataMark: { c, _, _ in c == dircyl ? 0xF8 : 0xFB })
+        case .eightInch:
+            // only the sectors of DIR/SYS get F8
+            blank = DMKImage.blank(cylinders: cylinders, sides: sides, layout: .eightInch,
+                                   sectorOrder: { c, h in dd8Order(cylinder: c, head: h, sides: sides) },
+                                   dataMark: { c, h, s in c == dircyl && h * spt + s < dirRecords ? 0xF8 : 0xFB })
+        }
+        var image = DiskImage.dmk(blank)
         func put(_ c: Int, _ n: Int, _ data: [UInt8]) throws {
             try image.write(SectorAddress(cylinder: c, head: n / spt, sector: n % spt), data)
         }
@@ -42,6 +78,7 @@ extension LSDOSVolume {
         // boot sector (sectors 0 and 1) and the system information sector
         var boot = dataDiskBoot
         boot[2] = UInt8(dircyl)
+        if size == .eightInch { boot[3] = 0x82 }            // Model II: boot step rate | 80H
         try put(0, 0, boot)
         try put(0, 1, boot)
         var sysinfo = [UInt8](repeating: 0, count: 256)
@@ -69,7 +106,8 @@ extension LSDOSVolume {
         // Media Data Block: release and a copy of DCT+3..DCT+9
         gat.replaceSubrange(0xF5..<0x100, with: [
             0x03, 0x36, 0x33, 0x31,
-            0x44, 0x42 | (sides == 2 ? 0x20 : 0), 0x00, UInt8(cylinders - 1),
+            size == .fiveInch ? 0x44 : 0x62,                  // DCT+3, bit 5: 8" drive
+            0x42 | (sides == 2 ? 0x20 : 0), 0x00, UInt8(cylinders - 1),
             UInt8(spt - 1), UInt8((gpt - 1) << 5 | (spt / gpt - 1)), UInt8(dircyl),
         ])
         try put(0, 3, gat)          // FORMAT writes the GAT here as well
@@ -80,7 +118,6 @@ extension LSDOSVolume {
         hit[0] = 0xA2                // BOOT/SYS
         hit[1] = 0xC4                // DIR/SYS
         try put(dircyl, 1, hit)
-        let dirRecords = min(spt * sides, 34)          // DIR/SYS ERN, as FORMAT
         var bootdir: [UInt8] = [0x5E, 0, 0, 0, 0] + Array("BOOT    SYS".utf8)
         bootdir += [0xF4, 0x71, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00]
         bootdir += [UInt8](repeating: 0xFF, count: 8)
@@ -88,7 +125,8 @@ extension LSDOSVolume {
         dirdir += [0xF4, 0x71, 0x96, 0x42, UInt8(dirRecords), 0x00,
                    UInt8(dircyl), UInt8(gpc - 1), 0xFF, 0xFF]
         dirdir += [UInt8](repeating: 0, count: 6)
-        for n in 2..<spt * sides {
+        // FORMAT clears the whole 5" directory cylinder, but only DIR/SYS on 8"
+        for n in 2..<(size == .fiveInch ? spt * sides : dirRecords) {
             var sec = [UInt8](repeating: 0, count: 256)
             if n == 2 { sec.replaceSubrange(0..<32, with: bootdir) }
             if n == 3 { sec.replaceSubrange(0..<32, with: dirdir) }

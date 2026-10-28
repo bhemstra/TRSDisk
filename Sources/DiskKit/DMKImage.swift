@@ -134,36 +134,52 @@ public struct DMKImage: Sendable {
         return bytes[p] == UInt8(crc >> 8) && bytes[p + l.step] == UInt8(crc & 0xFF)
     }
 
+    /// The gaps of an MFM track of 256 byte sectors, as LS-DOS FORMAT writes it
+    public struct TrackLayout: Sendable {
+        public var length: Int
+        public var gap1: Int            // 4E before the first sector
+        public var gap3: [UInt8]        // after each sector's data CRC
+        public var lastByte: UInt8?     // at the very end of the track
+
+        /// FORMAT's 5" double density table
+        public static let fiveInch = TrackLayout(length: 0x1900, gap1: 32,
+                                                 gap3: [UInt8](repeating: 0x4E, count: 24), lastByte: nil)
+        /// FORMAT's 8" double density table (Model II), as trs80gp records it
+        public static let eightInch = TrackLayout(length: 0x2930, gap1: 20,
+                                                  gap3: [0xFF] + [UInt8](repeating: 0x4E, count: 17), lastByte: 0)
+    }
+
     /// Builds an unformatted-looking image: every track formatted as MFM with
-    /// 256 byte sectors in the given physical order, filled with `fill`.
-    /// The sectors of `directoryCylinder` get the F8 data mark, as LS-DOS
-    /// FORMAT writes them.
-    public static func blank(cylinders: Int, sides: Int, sectorOrder: [Int],
-                             directoryCylinder: Int? = nil,
-                             fill: [UInt8] = [0x6D, 0xB6],
-                             trackLength: Int = 0x1900) -> DMKImage {
+    /// 256 byte sectors in the order `sectorOrder` gives for each track,
+    /// filled with `fill`, with the data mark `dataMark` gives (F8 for the
+    /// directory, as LS-DOS FORMAT writes it).
+    public static func blank(cylinders: Int, sides: Int, layout: TrackLayout,
+                             sectorOrder: (_ cylinder: Int, _ head: Int) -> [Int],
+                             dataMark: (_ cylinder: Int, _ head: Int, _ sector: Int) -> UInt8,
+                             fill: [UInt8] = [0x6D, 0xB6]) -> DMKImage {
         var image = [UInt8](repeating: 0, count: 16)
         image[1] = UInt8(cylinders)
-        image[2] = UInt8(trackLength & 0xFF)
-        image[3] = UInt8(trackLength >> 8)
+        image[2] = UInt8(layout.length & 0xFF)
+        image[3] = UInt8(layout.length >> 8)
         image[4] = sides == 1 ? 0x10 : 0x00
         let data = (0..<256).map { fill[$0 % fill.count] }
         for c in 0..<cylinders {
             for h in 0..<sides {
-                image += mfmTrack(cylinder: c, head: h, sectorOrder: sectorOrder,
-                                  data: data, dam: c == directoryCylinder ? 0xF8 : 0xFB,
-                                  length: trackLength)
+                image += mfmTrack(cylinder: c, head: h, sectorOrder: sectorOrder(c, h), data: data,
+                                  dam: { dataMark(c, h, $0) }, layout: layout)
             }
         }
         return try! DMKImage(bytes: image)
     }
 
-    /// One MFM track laid out like LS-DOS FORMAT's 5" double density table.
-    static func mfmTrack(cylinder: Int, head: Int, sectorOrder: [Int],
-                         data: [UInt8], dam: UInt8 = 0xFB, length: Int) -> [UInt8] {
+    /// One MFM track of 256 byte sectors.
+    static func mfmTrack(cylinder: Int, head: Int, sectorOrder: [Int], data: [UInt8],
+                         dam damFor: (Int) -> UInt8, layout: TrackLayout) -> [UInt8] {
+        let length = layout.length
         var ptrs = [UInt8](repeating: 0, count: 128)
-        var t = [UInt8](repeating: 0x4E, count: 32)
+        var t = [UInt8](repeating: 0x4E, count: layout.gap1)
         for (i, s) in sectorOrder.enumerated() {
+            let dam = damFor(s)
             t += [UInt8](repeating: 0x00, count: 12) + [0xA1, 0xA1, 0xA1]
             let idam = 128 + t.count
             ptrs[2 * i] = UInt8(idam & 0xFF)
@@ -175,10 +191,11 @@ public struct DMKImage: Sendable {
             t += [0xA1, 0xA1, 0xA1, dam] + data
             let dcrc = CRC16.ccitt([0xA1, 0xA1, 0xA1, dam] + data)
             t += [UInt8(dcrc >> 8), UInt8(dcrc & 0xFF)]
-            t += [UInt8](repeating: 0x4E, count: 24)
+            t += layout.gap3
         }
-        precondition(128 + t.count <= length, "track too long")
+        precondition(128 + t.count < length, "track too long")
         t += [UInt8](repeating: 0x4E, count: length - 128 - t.count)
+        if let last = layout.lastByte { t[t.count - 1] = last }
         return ptrs + t
     }
 }

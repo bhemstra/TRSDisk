@@ -51,12 +51,15 @@ extension LSDOSVolume {
         return problems
     }
 
-    /// Double density directory sectors whose data mark is not F8
+    /// Double density sectors of DIR/SYS whose data mark is not F8. Only
+    /// those are read as the directory: the 8" FORMAT leaves the rest of a
+    /// double sided directory cylinder with FB.
     func directoryWithoutF8(_ d: DMKImage) -> [SectorAddress] {
-        d.addresses.filter {
-            $0.cylinder == geometry.directoryCylinder && $0.head < geometry.sides
-                && d.isDoubleDensity($0) && d.dataMark($0) != 0xF8
-        }
+        let dirsys = rawEntry(1) ?? []
+        let records = dirsys.count == 32 ? Int(dirsys[20]) | Int(dirsys[21]) << 8 : geometry.sectorsPerCylinder
+        return (0..<min(records, geometry.sectorsPerCylinder))
+            .map { address(cylinder: geometry.directoryCylinder, logical: $0) }
+            .filter { d.isDoubleDensity($0) && d.dataMark($0).map { $0 != 0xF8 } ?? false }
     }
 
     /// Gives every directory sector the F8 data mark LS-DOS expects (disks

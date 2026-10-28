@@ -97,6 +97,7 @@ struct FreeSpaceFooter: View {
 struct NewDiskSheet: View {
     @ObservedObject var document: DiskDocument
     @Environment(\.undoManager) private var undo
+    @State private var size = DiskSize.fiveInch
     @State private var cylinders = 40
     @State private var sides = 1
     @State private var name = "DATA"
@@ -105,16 +106,25 @@ struct NewDiskSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("New LS-DOS Disk").font(.title2.bold())
-            Text("Creates an empty LS-DOS 6.3.1 data disk in DMK format, the same as FORMAT does: double density, 18 sectors of 256 bytes per track.")
+            Text(size == .fiveInch
+                 ? "Creates an empty LS-DOS 6.3.1 data disk in DMK format, the same as FORMAT does: double density, 18 sectors of 256 bytes per track."
+                 : "Creates an empty 8\" data disk for LS-DOS 6.3.1 on the Model II/12/16 in DMK format, the same as its FORMAT does: double density, 77 tracks of 30 sectors of 256 bytes.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Form {
-                Picker("Tracks:", selection: $cylinders) {
-                    Text("35").tag(35)
-                    Text("40").tag(40)
-                    Text("80").tag(80)
+                Picker("Size:", selection: $size) {
+                    Text("5¼\" (Model III/4)").tag(DiskSize.fiveInch)
+                    Text("8\" (Model II)").tag(DiskSize.eightInch)
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: size) {
+                    if !size.cylinderChoices.contains(cylinders) { cylinders = size == .fiveInch ? 40 : 77 }
+                }
+                Picker("Tracks:", selection: $cylinders) {
+                    ForEach(size.cylinderChoices, id: \.self) { Text("\($0)").tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(size.cylinderChoices.count == 1)
                 Picker("Sides:", selection: $sides) {
                     Text("Single sided").tag(1)
                     Text("Double sided").tag(2)
@@ -123,7 +133,7 @@ struct NewDiskSheet: View {
                 TextField("Disk name:", text: $name)
                 LabeledContent("Capacity:") {
                     // all granules but the directory cylinder and BOOT/SYS
-                    Text("\(((cylinders - 1) * 3 * sides - 1) * 1536 / 1024)K")
+                    Text("\(((cylinders - 1) * size.granulesPerTrack * sides - 1) * size.bytesPerGranule / 1024)K")
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
@@ -136,7 +146,7 @@ struct NewDiskSheet: View {
                 .keyboardShortcut(.cancelAction)
                 Button("Create") {
                     do {
-                        try document.format(cylinders: cylinders, sides: sides, name: name, undo: nil)
+                        try document.format(cylinders: cylinders, sides: sides, name: name, size: size, undo: nil)
                         undo?.removeAllActions()
                         document.needsSetup = false
                     } catch {

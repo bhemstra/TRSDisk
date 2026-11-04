@@ -205,7 +205,8 @@ struct InfoView: View {
                 LabeledContent("Format", value: document.image.formatName)
                 LabeledContent("Sectors", value: "\(document.image.sectorCount)")
                 if case .hdv(let h) = document.image {
-                    LabeledContent("Geometry", value: "\(h.cylinders) cylinders, \(h.heads) heads, 32 sectors per track")
+                    LabeledContent("Geometry", value: "\(h.cylinders) cylinders, \(h.heads) heads, 32 sectors per track"
+                                   + (h.slotSize == 512 ? " of 512 bytes (Model II)" : ""))
                     LabeledContent("Partitions", value: "\(document.partitions.count)")
                     if let p = document.partition {
                         LabeledContent("This partition", value: p.location

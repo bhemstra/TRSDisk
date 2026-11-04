@@ -131,9 +131,12 @@ struct FilesView: View {
         } rows: {
             ForEach(entries) { e in
                 TableRow(e).itemProvider {
-                    // dragging a row to the Finder copies the file out
-                    guard let url = document.temporaryCopy(of: e) else { return nil }
-                    return NSItemProvider(contentsOf: url)
+                    // dragging a row to the Finder copies the file out; the
+                    // file URL lets another TRSDisk window take it in
+                    guard let url = document.temporaryCopy(of: e),
+                          let provider = NSItemProvider(contentsOf: url) else { return nil }
+                    provider.registerObject(url as NSURL, visibility: .all)
+                    return provider
                 }
             }
         }

@@ -7,6 +7,10 @@ import Foundation
 // The header's cylinder count and checksum are often wrong, and a file may
 // end partway (xtrs only writes what is used), so the number of cylinders
 // comes from the file length and sectors past the end read as zeros.
+//
+// trs80gp's Model II hard disks flag 512 byte sectors in header byte 8
+// (bit 3, next to the Model II bit 1). LS-DOS uses the first 256 bytes of
+// each; the heads come from the GAT when the header doesn't give them.
 
 public struct HDVImage: Sendable {
     public static let sectorsPerTrack = 32
@@ -14,6 +18,8 @@ public struct HDVImage: Sendable {
 
     public private(set) var bytes: [UInt8]
     public let heads: Int
+    /// Bytes per sector in the file: 256, or 512 on a Model II disk
+    public let slotSize: Int
 
     static func looksLikeHDV(_ b: [UInt8]) -> Bool {
         b.count >= headerSize && b[0] == 0x56 && b[1] == 0xCB && (b[2] == 0x10 || b[2] == 0x11)
@@ -24,8 +30,11 @@ public struct HDVImage: Sendable {
         guard Self.looksLikeHDV(bytes) else { throw DiskImageError.unrecognizedFormat }
         // the heads are in byte 26, or else implied by the sectors per
         // cylinder in byte 29 (0 meaning 256)
+        let slotSize = bytes[8] & 0x08 != 0 ? 512 : 256
         var heads = Int(bytes[26])
-        if heads == 0 {
+        if heads == 0, slotSize == 512 {
+            heads = Self.headsFromGAT(bytes, slotSize: slotSize) ?? 4
+        } else if heads == 0 {
             let spc = bytes[29] == 0 ? 256 : Int(bytes[29])
             guard spc % Self.sectorsPerTrack == 0 else { throw DiskImageError.unrecognizedFormat }
             heads = spc / Self.sectorsPerTrack
@@ -33,6 +42,23 @@ public struct HDVImage: Sendable {
         guard (1...16).contains(heads) else { throw DiskImageError.unrecognizedFormat }
         self.bytes = bytes
         self.heads = heads
+        self.slotSize = slotSize
+    }
+
+    /// The heads of the first partition whose GAT, with a media data block,
+    /// sits where that block's own geometry puts it.
+    static func headsFromGAT(_ bytes: [UInt8], slotSize: Int) -> Int? {
+        let slots = (bytes.count - headerSize) / slotSize
+        for i in 0..<slots {
+            let o = headerSize + i * slotSize
+            let gat = Array(bytes[o..<o + 256])
+            guard HardDiskPartition.hasMediaBlock(gat), gat[0xFA] & 0x0F == 0,
+                  Int(gat[0xFD] & 0x1F) + 1 == sectorsPerTrack else { continue }
+            let heads = Int(gat[0xFD] >> 5) + 1, sides = gat[0xCD] & 0x20 != 0 ? 2 : 1
+            let start = Int(gat[0xF9] & 3) << 8 | Int(gat[0xFB])
+            if i == (start + Int(gat[0xFF])) * sides * heads * sectorsPerTrack { return heads }
+        }
+        return nil
     }
 
     public var isWriteProtected: Bool { bytes[7] & 0x80 != 0 }
@@ -41,15 +67,15 @@ public struct HDVImage: Sendable {
 
     /// Cylinders in the file, counting a last partial one
     public var cylinders: Int {
-        (bytes.count - Self.headerSize + sectorsPerCylinder * 256 - 1) / (sectorsPerCylinder * 256)
+        (bytes.count - Self.headerSize + sectorsPerCylinder * slotSize - 1) / (sectorsPerCylinder * slotSize)
     }
 
-    public var sectorCount: Int { (bytes.count - Self.headerSize) / 256 }
+    public var sectorCount: Int { (bytes.count - Self.headerSize) / slotSize }
 
     func offset(_ a: SectorAddress) -> Int? {
         guard a.cylinder >= 0, (0..<heads).contains(a.head),
               (0..<Self.sectorsPerTrack).contains(a.sector) else { return nil }
-        return Self.headerSize + ((a.cylinder * heads + a.head) * Self.sectorsPerTrack + a.sector) * 256
+        return Self.headerSize + ((a.cylinder * heads + a.head) * Self.sectorsPerTrack + a.sector) * slotSize
     }
 
     public func read(_ a: SectorAddress) -> [UInt8]? {
@@ -61,7 +87,7 @@ public struct HDVImage: Sendable {
     public mutating func write(_ a: SectorAddress, _ data: [UInt8]) throws {
         guard let o = offset(a) else { throw DiskImageError.noSuchSector(a) }
         guard data.count == 256 else { throw DiskImageError.sizeMismatch }
-        if o + 256 > bytes.count { bytes += [UInt8](repeating: 0, count: o + 256 - bytes.count) }
+        if o + slotSize > bytes.count { bytes += [UInt8](repeating: 0, count: o + slotSize - bytes.count) }
         bytes.replaceSubrange(o..<o + 256, with: data)
     }
 
@@ -120,24 +146,35 @@ public struct HardDiskPartition: Sendable, Hashable, Identifiable {
 
     /// The LS-DOS (and LDOS) partitions of a hard disk, in disk order.
     ///
-    /// Every partition starts with a boot sector whose second byte is FE and
-    /// whose third is the directory cylinder. Its layout is in the GAT: in
-    /// the media data block that LS-DOS 6.2 and later write (03 'RSH' at
-    /// F5, then DCT bytes 3-9), or else in bytes CB-CD, the partition then
-    /// spanning the remaining heads. A partition only counts when its
-    /// directory decodes; one overlapping an earlier one is skipped.
+    /// A partition usually starts with a boot sector whose second byte is
+    /// FE and whose third is the directory cylinder. Its layout is in the
+    /// GAT: in the media data block that LS-DOS 6.2 and later write (03 'RSH',
+    /// or 03 '631' from 6.3.1 on, at F5, then DCT bytes 3-9), or else in
+    /// bytes CB-CD, the partition then spanning the remaining heads. A GAT
+    /// with a media data block also gives away a partition without a boot
+    /// sector, as LS-DOS for the Model II leaves it. A partition only counts
+    /// when its directory decodes; one overlapping an earlier one is skipped.
     public static func find(in disk: HDVImage) -> [HardDiskPartition] {
         var found: [HardDiskPartition] = []
         for c in 0..<disk.cylinders {
             for h in 0..<disk.heads {
-                guard let boot = disk.read(SectorAddress(cylinder: c, head: h, sector: 0)),
-                      boot[1] == 0xFE else { continue }
-                let dircyl = Int(boot[2] & 0x7F)
-                for double in [false, true] {
-                    let gatAddress = SectorAddress(cylinder: c + dircyl * (double ? 2 : 1), head: h, sector: 0)
+                guard let first = disk.read(SectorAddress(cylinder: c, head: h, sector: 0)) else { continue }
+                var candidates: [(cylinder: Int, dircyl: Int, double: Bool)] = []
+                if first[1] == 0xFE {
+                    let dircyl = Int(first[2] & 0x7F)
+                    candidates += [(c, dircyl, false), (c, dircyl, true)]
+                }
+                if hasMediaBlock(first) {
+                    let dircyl = Int(first[0xFF]), double = first[0xCD] & 0x20 != 0
+                    let start = c - dircyl * (double ? 2 : 1)
+                    if start >= 0 { candidates.append((start, dircyl, double)) }
+                }
+                for k in candidates {
+                    let gatAddress = SectorAddress(cylinder: k.cylinder + k.dircyl * (k.double ? 2 : 1),
+                                                   head: h, sector: 0)
                     guard let gat = disk.read(gatAddress),
-                          let p = layout(gat, disk: disk, cylinder: c, head: h, dircyl: dircyl),
-                          p.doubleCylinders == double,
+                          let p = layout(gat, disk: disk, cylinder: k.cylinder, head: h, dircyl: k.dircyl),
+                          p.doubleCylinders == k.double,
                           !found.contains(where: { $0.overlaps(p) }),
                           (try? LSDOSVolume(image: .hdv(disk), partition: p)) != nil
                     else { continue }
@@ -145,14 +182,20 @@ public struct HardDiskPartition: Sendable, Hashable, Identifiable {
                 }
             }
         }
-        return found
+        return found.sorted { ($0.cylinderOffset, $0.headOffset) < ($1.cylinderOffset, $1.headOffset) }
+    }
+
+    /// GAT bytes F5-F8: 03 'RSH' (LS-DOS 6.2) or 03 '631'
+    static func hasMediaBlock(_ gat: [UInt8]) -> Bool {
+        gat.count == 256 && gat[0xF5] == 0x03
+            && (Array(gat[0xF6..<0xF9]) == [0x52, 0x53, 0x48] || Array(gat[0xF6..<0xF9]) == [0x36, 0x33, 0x31])
     }
 
     static func layout(_ gat: [UInt8], disk: HDVImage, cylinder: Int, head: Int,
                        dircyl: Int) -> HardDiskPartition? {
         let double = gat[0xCD] & 0x20 != 0
         var p: HardDiskPartition
-        if Array(gat[0xF5..<0xF9]) == [0x03, 0x52, 0x53, 0x48] {          // 03 'RSH'
+        if hasMediaBlock(gat) {
             let flag1 = gat[0xF9], flag2 = gat[0xFA], curcyl = gat[0xFB], maxcyl = gat[0xFC]
             let geo = gat[0xFD], gran = gat[0xFE]
             let start = Int(flag1 & 3) << 8 | Int(curcyl)

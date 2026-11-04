@@ -11,6 +11,8 @@ format; JV3 images and HDV hard disks can be opened and edited too.
   sectors and GATs (with or without the media data block, split by cylinder
   or by head, also with two physical cylinders per logical one); a picker
   in the sidebar chooses one. Images that end early grow when written.
+  trs80gp's Model II hard disks (`hard2-0`, 512 byte sectors of which
+  LS-DOS uses 256, no boot sector, media data block `03 '631'`) work too.
   Undo keeps 10 steps for a hard disk, since every step is a whole image.
   Creating a new hard disk image is not supported yet.
 - **8" disks:** Model II/12/16 disks of LS-DOS 6.3.1 (77 tracks, 30 sectors

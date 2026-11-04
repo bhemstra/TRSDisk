@@ -426,6 +426,39 @@ test("hard disk without media data block") {
     expect(v.diskName == "ONLY" && v.partition != nil)
 }
 
+/// The same disk the way trs80gp keeps a Model II hard disk: 512 byte
+/// sectors holding 256 bytes each, no heads in the header, no boot sector
+/// and the 6.3.1 media data block (03 '631').
+func modelIIHardDisk(_ hdv: [UInt8]) -> [UInt8] {
+    var m2 = Array(hdv[0..<256])
+    m2[8] = 0x0A; m2[26] = 0; m2[29] = 0
+    for i in 0..<(hdv.count - 256) / 256 {
+        var s = Array(hdv[256 + i * 256..<512 + i * 256])
+        if s[1] == 0xFE { s = [UInt8](repeating: 0, count: 256) }
+        if s[0xF5..<0xF9] == [0x03, 0x52, 0x53, 0x48] { s.replaceSubrange(0xF6..<0xF9, with: Array("631".utf8)) }
+        m2 += s + [UInt8](repeating: 0, count: 256)
+    }
+    return m2
+}
+
+test("Model II hard disk with 512 byte sectors") {
+    let parts = Array(hdParts[0..<1])
+    let bytes = modelIIHardDisk(makeHardDisk(cylinders: 40, heads: 4, parts, mediaBlock: true))
+    var hdv = try HDVImage(bytes: bytes)
+    expect(hdv.slotSize == 512 && hdv.heads == 4 && hdv.cylinders == 40, "\(hdv.heads) \(hdv.cylinders)")
+    let found = HardDiskPartition.find(in: hdv)
+    expect(found.map(\.name) == ["HARDA"] && found.first?.cylinders == 40, "\(found.map(\.name))")
+    // a write fills the first half of the sector only
+    let a = SectorAddress(cylinder: 3, head: 2, sector: 5)
+    try hdv.write(a, [UInt8](repeating: 0xA5, count: 256))
+    let o = 256 + ((3 * 4 + 2) * 32 + 5) * 512
+    expect(hdv.read(a) == [UInt8](repeating: 0xA5, count: 256) && hdv.bytes[o + 255] == 0xA5
+           && hdv.bytes[o + 256] == 0 && hdv.bytes.count == bytes.count)
+    var v = try LSDOSVolume(image: .hdv(hdv))
+    try v.addFile(named: "TEST/TXT", data: Array(repeating: 0x41, count: 1000))
+    expect(v.check().isEmpty && v.entries.contains { $0.fileName == "TEST/TXT" }, "\(v.check())")
+}
+
 test("hard disk write, read, remove") {
     let image = try DiskImage(data: Data(makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true)))
     guard case .hdv(let hdv) = image else { return expect(false, "not HDV") }

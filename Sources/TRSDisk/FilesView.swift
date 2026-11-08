@@ -131,11 +131,17 @@ struct FilesView: View {
         } rows: {
             ForEach(entries) { e in
                 TableRow(e).itemProvider {
-                    // dragging a row to the Finder copies the file out; the
-                    // file URL lets another TRSDisk window take it in
-                    guard let url = document.temporaryCopy(of: e),
-                          let provider = NSItemProvider(contentsOf: url) else { return nil }
-                    provider.registerObject(url as NSURL, visibility: .all)
+                    // dragging a row to the Finder copies the file out; another
+                    // TRSDisk window takes the file itself
+                    let provider = document.temporaryCopy(of: e).flatMap { NSItemProvider(contentsOf: $0) }
+                        ?? NSItemProvider()
+                    if let data = try? JSONEncoder().encode(document.dragged(e)) {
+                        provider.registerDataRepresentation(forTypeIdentifier: UTType.trsFile.identifier,
+                                                            visibility: .ownProcess) { done in
+                            done(data, nil)
+                            return nil
+                        }
+                    }
                     return provider
                 }
             }
@@ -157,10 +163,10 @@ struct FilesView: View {
             showInspector = true
         }
         .onDeleteCommand { if !selected.isEmpty { confirmDelete = selected } }
-        .dropDestination(for: URL.self) { urls, _ in
-            startImport(urls, asText: false)
+        .onDrop(of: [.trsFile, .fileURL], isTargeted: $dropTargeted) { providers in
+            receive(providers)
             return true
-        } isTargeted: { dropTargeted = $0 }
+        }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 3).padding(2)
@@ -205,9 +211,36 @@ struct FilesView: View {
         do { try body() } catch { message = error.localizedDescription }
     }
 
-    func startImport(_ urls: [URL], asText: Bool) {
-        let (items, errors) = document.prepareImport(urls, asText: asText)
+    /// A drop: files from another window, or from the Finder
+    func receive(_ providers: [NSItemProvider]) {
+        var files: [DraggedFile] = [], urls: [URL] = []
+        let lock = NSLock(), group = DispatchGroup()
+        for p in providers {
+            group.enter()
+            if p.hasItemConformingToTypeIdentifier(UTType.trsFile.identifier) {
+                p.loadDataRepresentation(forTypeIdentifier: UTType.trsFile.identifier) { data, _ in
+                    if let data, let f = try? JSONDecoder().decode(DraggedFile.self, from: data) {
+                        lock.withLock { files.append(f) }
+                    }
+                    group.leave()
+                }
+            } else {
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { lock.withLock { urls.append(url) } }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            if !files.isEmpty || !urls.isEmpty { startImport(urls, files: files, asText: false) }
+        }
+    }
+
+    func startImport(_ urls: [URL], files: [DraggedFile] = [], asText: Bool) {
+        var (items, errors) = document.prepareImport(urls, asText: asText)
+        items += document.prepareImport(files)
         if !errors.isEmpty { message = errors.joined(separator: "\n") }
+        guard !items.isEmpty else { return }
         let existing = Set((document.volume?.entries ?? []).map(\.fileName))
         pending = items
         conflicts = items.map(\.name).filter { existing.contains($0) }

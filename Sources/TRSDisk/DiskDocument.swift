@@ -5,6 +5,22 @@ import UniformTypeIdentifiers
 extension UTType {
     /// TRS-80 virtual floppy or hard disk (.dsk, .dmk, .jv3, .hdv); declared in Info.plist
     static let trsDisk = UTType(exportedAs: "local.trsdisk.disk-image", conformingTo: .data)
+    /// A file dragged from one TRSDisk window to another; declared in Info.plist
+    static let trsFile = UTType(exportedAs: "local.trsdisk.file", conformingTo: .data)
+}
+
+/// A file on its way from one window to another, with what the Finder
+/// would lose: its LS-DOS name, date and attributes. (A dragged file
+/// reaches the Finder as a file promise, which a drop in a window can't
+/// open, so the file itself travels along.)
+struct DraggedFile: Codable {
+    var source: UUID
+    var name: String
+    var data: [UInt8]
+    var system: Bool
+    var invisible: Bool
+    var protection: Int
+    var date: [Int?]?        // year, month, day, hour, minute
 }
 
 /// One open disk image. Every change replaces the whole image and registers
@@ -28,6 +44,8 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
     @Published private(set) var version = 0
     /// A new, untitled document: the window asks which disk to create
     @Published var needsSetup: Bool
+    /// Tells a drop on this window from a drop from elsewhere
+    let id = UUID()
 
     init() {
         let v = try! LSDOSVolume.format(cylinders: 40, sides: 1, name: "DATA")
@@ -108,26 +126,30 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
     // MARK: files
 
     struct ImportItem {
-        var url: URL
+        var label: String
         var name: String
         var data: [UInt8]
-        /// The entry the file was dragged from, in another TRSDisk window:
-        /// its date and attributes come along
-        var source: DirectoryEntry?
+        /// Dragged from another window: its date and attributes come along
+        var origin: DraggedFile?
     }
 
-    /// Files dragged out of a window, by the path of their temporary copy,
-    /// so that a drop in another window knows where they came from
-    private static var dragged: [String: (entry: DirectoryEntry, from: ObjectIdentifier)] = [:]
+    func dragged(_ e: DirectoryEntry) -> DraggedFile {
+        DraggedFile(source: id, name: e.fileName, data: contents(of: e), system: e.isSystem,
+                    invisible: e.isInvisible, protection: e.protection,
+                    date: e.date.map { [$0.year, $0.month, $0.day, $0.hour, $0.minute] })
+    }
+
+    /// Files dragged in from other windows; those from this one are left out.
+    func prepareImport(_ files: [DraggedFile]) -> [ImportItem] {
+        files.filter { $0.source != id }
+            .map { ImportItem(label: $0.name, name: $0.name, data: $0.data, origin: $0) }
+    }
 
     /// Reads Mac files for import and works out their LS-DOS names.
     func prepareImport(_ urls: [URL], asText: Bool) -> (items: [ImportItem], errors: [String]) {
         var items: [ImportItem] = []
         var errors: [String] = []
         for url in urls {
-            let source = Self.dragged[url.standardizedFileURL.path]
-            // dropped back onto the disk it came from
-            if source?.from == ObjectIdentifier(self) { continue }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             var isDir: ObjCBool = false
@@ -138,9 +160,8 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
             do {
                 var data = [UInt8](try Data(contentsOf: url))
                 if asText { data = TextConversion.toTRS(data) }
-                items.append(ImportItem(url: url, name: source?.entry.fileName
-                                            ?? LSDOSVolume.suggestedName(for: url.lastPathComponent),
-                                        data: data, source: source?.entry))
+                items.append(ImportItem(label: url.lastPathComponent,
+                                        name: LSDOSVolume.suggestedName(for: url.lastPathComponent), data: data))
             } catch {
                 errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
@@ -160,15 +181,19 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
                             guard replace else { continue }
                             try v.remove(old)
                         }
-                        if let e = item.source {
-                            let new = try v.addFile(named: item.name, data: item.data, date: e.date ?? FileDate(Date()))
-                            try v.setAttributes(new, system: e.isSystem, invisible: e.isInvisible,
-                                                protection: e.protection)
+                        if let o = item.origin {
+                            var date = FileDate(Date())
+                            if let d = o.date, d.count == 5, let y = d[0], let m = d[1], let day = d[2] {
+                                date = FileDate(year: y, month: m, day: day, hour: d[3], minute: d[4])
+                            }
+                            let new = try v.addFile(named: item.name, data: item.data, date: date)
+                            try v.setAttributes(new, system: o.system, invisible: o.invisible,
+                                                protection: o.protection)
                         } else {
                             try v.addFile(named: item.name, data: item.data)
                         }
                     } catch {
-                        errors.append("\(item.url.lastPathComponent): \(error.localizedDescription)")
+                        errors.append("\(item.label): \(error.localizedDescription)")
                     }
                 }
             }
@@ -186,8 +211,7 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
 
     func contents(of e: DirectoryEntry) -> [UInt8] { volume?.read(e) ?? [] }
 
-    /// Writes a file to a temporary folder, for dragging to the Finder or
-    /// to another window.
+    /// Writes a file to a temporary folder, for dragging to the Finder.
     func temporaryCopy(of e: DirectoryEntry) -> URL? {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("TRSDisk-\(UUID().uuidString)", isDirectory: true)
@@ -195,7 +219,6 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let url = dir.appendingPathComponent(e.hostName)
             try Data(contents(of: e)).write(to: url)
-            Self.dragged[url.standardizedFileURL.path] = (e, ObjectIdentifier(self))
             return url
         } catch {
             return nil

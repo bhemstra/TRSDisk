@@ -4,6 +4,10 @@ A Mac app for TRS-80 virtual floppies and hard disks, in the spirit of
 TRSTOOLS. It creates, opens, shows and edits LS-DOS 6 / LDOS disks in DMK
 format; JV3 images and HDV hard disks can be opened and edited too.
 
+- **TRSDOS:** TRSDOS 2.3 (Model I) disks share the LDOS layout and work like
+  any other. TRSDOS 1.3 (Model III) disks, with 48 byte directory entries,
+  can be opened, browsed, exported and checked, but not changed; dmkfs
+  mounts them read only.
 - **Start:** a welcome window with New Disk, Open Disk and the recently
   opened images. The New Disk sheet has a Cancel button.
 - **Hard disks:** HDV images as used by trs80gp, xtrs, sdltrs and FreHD

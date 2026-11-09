@@ -399,6 +399,77 @@ let hdParts = [
     TestPartition(cylinder: 80, head: 0, cylinders: 36, heads: 2, double: true, name: "HARDD"),
 ]
 
+// MARK: TRSDOS 1.3
+
+/// A Model III TRSDOS 1.3 data disk as JV3: 40 tracks of 18 double density
+/// sectors numbered from 1, directory on track 17, two files
+func makeTRSDOS13() -> [UInt8] {
+    var sectors: [[Int]: [UInt8]] = [:]
+    let fill = [UInt8](repeating: 0xE5, count: 240) + Array("(c) 1980 Tandy  ".utf8)
+    for t in 0..<40 { for s in 1...18 { sectors[[t, s]] = fill } }
+    var boot = [UInt8](repeating: 0, count: 256)
+    boot[0] = 0xFE; boot[1] = 17
+    sectors[[0, 1]] = boot
+    var gat = [UInt8](repeating: 0, count: 256)
+    gat[0] = 0x3F; gat[17] = 0x3F; gat[2] = 0x3F; gat[3] = 0x3F; gat[4] = 0x07; gat[10] = 0x03
+    gat.replaceSubrange(0xD0..<0xE0, with: Array("DATA13  08/25/82".utf8))
+    sectors[[17, 1]] = gat
+    sectors[[17, 2]] = [UInt8](repeating: 0, count: 256)
+    var dir = [UInt8](repeating: 0, count: 240) + Array("(c) 1980 Tandy  ".utf8)
+    func entry(_ k: Int, _ name: String, eof: Int, sectors ern: Int, _ ext: [UInt8], month: UInt8, year: UInt8) {
+        var e = [UInt8](repeating: 0xFF, count: 48)
+        e.replaceSubrange(0..<5, with: [0x10, month, year, UInt8(eof), 0])
+        e.replaceSubrange(5..<16, with: Array(name.utf8))
+        e.replaceSubrange(16..<20, with: [0xEF, 0x5C, 0xEF, 0x5C])
+        e.replaceSubrange(20..<22, with: [UInt8(ern & 0xFF), UInt8(ern >> 8)])
+        e.replaceSubrange(22..<22 + ext.count, with: ext)
+        dir.replaceSubrange(k * 48..<k * 48 + 48, with: e)
+    }
+    // BIG/DAT: 15 granules from track 2 granule 0 on into track 4, then track 10
+    entry(0, "BIG     DAT", eof: 0x10, sectors: 45, [2, 0x0F, 10, 0x01], month: 4, year: 82)
+    entry(1, "SMALL   TXT", eof: 0x05, sectors: 0, [10, 0x21], month: 8, year: 82)
+    sectors[[17, 3]] = dir
+    for k in 4...18 { sectors[[17, k]] = [UInt8](repeating: 0, count: 240) + Array("(c) 1980 Tandy  ".utf8) }
+    // BIG/DAT's sectors hold their own number in the file, from 0
+    var n = 0
+    for t in [2, 3] { for s in 1...18 { sectors[[t, s]] = [UInt8](repeating: UInt8(n), count: 256); n += 1 } }
+    for s in 1...9 { sectors[[4, s]] = [UInt8](repeating: UInt8(n), count: 256); n += 1 }
+    for s in 1...3 { sectors[[10, s]] = [UInt8](repeating: UInt8(n), count: 256); n += 1 }
+    var header = [UInt8](repeating: 0xFF, count: 2901 * 3 + 1)
+    var data: [UInt8] = []
+    var i = 0
+    for t in 0..<40 {
+        for s in 1...18 {
+            header.replaceSubrange(3 * i..<3 * i + 3, with: [UInt8(t), UInt8(s), 0x80])
+            data += sectors[[t, s]]!
+            i += 1
+        }
+    }
+    return header + data
+}
+
+test("TRSDOS 1.3 disk, read only") {
+    let image = try DiskImage(data: Data(makeTRSDOS13()))
+    var v = try LSDOSVolume(image: image)
+    expect(v.dos == .trsdos13 && v.isReadOnly && v.diskName == "DATA13")
+    expect(v.geometry.granulesPerTrack == 6 && v.geometry.firstSector == 1 && v.geometry.directoryCylinder == 17)
+    expect(v.entries.map(\.fileName) == ["BIG/DAT", "SMALL/TXT"], "\(v.entries.map(\.fileName))")
+    let big = v.entries[0]
+    expect(big.size == 45 * 256 + 0x10 && big.granules == 16, "\(big.size) \(big.granules)")
+    expect(big.date == FileDate(year: 1982, month: 4, day: 0))
+    let data = v.read(big)
+    expect(data.count == big.size && (0..<46).allSatisfy { data[$0 * 256] == UInt8($0) })
+    expect(v.check().isEmpty, "\(v.check())")
+    do {
+        try v.addFile(named: "NEW/TXT", data: [1, 2, 3])
+        expect(false, "addFile on TRSDOS 1.3")
+    } catch { expect(error as? LSDOSError == .readOnly) }
+    do {
+        try v.remove(big)
+        expect(false, "remove on TRSDOS 1.3")
+    } catch { expect(error as? LSDOSError == .readOnly) }
+}
+
 test("hard disk partitions") {
     let hdv = try HDVImage(bytes: makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true))
     expect(hdv.heads == 4 && hdv.cylinders == 160)

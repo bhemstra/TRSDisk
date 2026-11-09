@@ -617,7 +617,7 @@ do {
 if let d = try? FileManager.default.attributesOfItem(atPath: imageURL.path)[.modificationDate] as? Date {
     imageDate = d
 }
-readOnly = forceReadOnly || !FileManager.default.isWritableFile(atPath: imageURL.path)
+readOnly = forceReadOnly || volume.isReadOnly || !FileManager.default.isWritableFile(atPath: imageURL.path)
 if case .dmk(let d) = volume.image, d.isWriteProtected {
     if !forceReadOnly { print("dmkfs: \(positional[0]) is write protected, mounting read only") }
     readOnly = true

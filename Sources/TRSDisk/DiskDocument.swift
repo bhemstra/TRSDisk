@@ -184,7 +184,7 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
                         if let o = item.origin {
                             var date = FileDate(Date())
                             if let d = o.date, d.count == 5, let y = d[0], let m = d[1], let day = d[2] {
-                                date = FileDate(year: y, month: m, day: day, hour: d[3], minute: d[4])
+                                date = FileDate(year: y, month: m, day: max(day, 1), hour: d[3], minute: d[4])
                             }
                             let new = try v.addFile(named: item.name, data: item.data, date: date)
                             try v.setAttributes(new, system: o.system, invisible: o.invisible,

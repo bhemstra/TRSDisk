@@ -48,7 +48,8 @@ do {
         let g = v.geometry
         print("\(v.diskName)  \(v.diskDate)  \(g.cylinders) cyl, \(g.sides) side(s), dir on \(g.directoryCylinder)")
         for e in v.entries {
-            let d = e.date.map { String(format: "%02d-%02d-%04d", $0.day, $0.month, $0.year) } ?? ""
+            let d = e.date.map { $0.day == 0 ? String(format: "%02d-%04d", $0.month, $0.year)
+                                                   : String(format: "%02d-%02d-%04d", $0.day, $0.month, $0.year) } ?? ""
             print(String(format: "%-13@ %7d  %-4@ %-6@ %@", e.fileName as NSString, e.size,
                          e.attributeString as NSString, e.protectionName as NSString, d as NSString))
         }

@@ -9,7 +9,8 @@ extension LSDOSVolume {
         let h = hit, g = gat, gpc = geometry.granulesPerCylinder
         var owner: [Int: String] = [:]
         for e in entries {
-            if h[e.dec] != Self.hash(Array(e.raw[5..<16])) {
+            // TRSDOS 1.3 hashes its names differently
+            if dos == .lsdos, h[e.dec] != Self.hash(Array(e.raw[5..<16])) {
                 problems.append("\(e.fileName): HIT hash does not match")
             }
             if e.fileName == "DIR/SYS" { continue }
@@ -33,7 +34,7 @@ extension LSDOSVolume {
                 owner[a] = e.fileName
             }
         }
-        for dec in 0..<256 where h[dec] != 0 {
+        for dec in 0..<256 where dos == .lsdos && h[dec] != 0 {
             if (rawEntry(dec).map { $0[0] & 0x10 == 0 } ?? true) {
                 problems.append(String(format: "HIT entry %02X has no directory entry", dec))
             }
@@ -43,7 +44,7 @@ extension LSDOSVolume {
             if !bad.isEmpty {
                 problems.append("\(bad.count) sector(s) with a bad data CRC, first \(bad[0])")
             }
-            let marks = directoryWithoutF8(d)
+            let marks = dos == .lsdos ? directoryWithoutF8(d) : []
             if !marks.isEmpty {
                 problems.append("\(marks.count) directory sector(s) without the F8 data mark, first \(marks[0]) (LS-DOS: GAT read error)")
             }
@@ -67,7 +68,7 @@ extension LSDOSVolume {
     /// number of sectors changed.
     @discardableResult
     public mutating func repairDirectoryMarks() throws -> Int {
-        guard case .dmk(var d) = image else { return 0 }
+        guard case .dmk(var d) = image, dos == .lsdos else { return 0 }
         let marks = directoryWithoutF8(d)
         for a in marks { try d.setDataMark(a, 0xF8) }
         image = .dmk(d)

@@ -7,7 +7,9 @@ extension DirectoryEntry {
     var dateText: String {
         guard let d = date else { return "" }
         let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        var s = String(format: "%02d-%@-%04d", d.day, months[d.month - 1], d.year)
+        // TRSDOS 1.3 keeps no day
+        var s = d.day == 0 ? String(format: "%@-%04d", months[d.month - 1], d.year)
+                           : String(format: "%02d-%@-%04d", d.day, months[d.month - 1], d.year)
         if let h = d.hour, let m = d.minute { s += String(format: " %02d:%02d", h, m) }
         return s
     }
@@ -44,6 +46,8 @@ struct FilesView: View {
     }
 
     var selected: [DirectoryEntry] { entries.filter { selection.contains($0.dec) } }
+    /// TRSDOS 1.3: files can be read and exported only
+    var readOnly: Bool { document.volume?.isReadOnly ?? false }
 
     var body: some View {
         Group {
@@ -153,16 +157,16 @@ struct FilesView: View {
                 Button("Export as Text (CR → LF)…") { exportFiles(list, asText: true) }
                 Divider()
                 if list.count == 1 {
-                    Button("Rename…") { newName = list[0].fileName; renaming = list[0] }
+                    Button("Rename…") { newName = list[0].fileName; renaming = list[0] }.disabled(readOnly)
                     Button("Info") { selection = ids; showInspector = true }
                 }
-                Button("Delete", role: .destructive) { confirmDelete = list }
+                Button("Delete", role: .destructive) { confirmDelete = list }.disabled(readOnly)
             }
         } primaryAction: { ids in
             selection = ids
             showInspector = true
         }
-        .onDeleteCommand { if !selected.isEmpty { confirmDelete = selected } }
+        .onDeleteCommand { if !selected.isEmpty, !readOnly { confirmDelete = selected } }
         .onDrop(of: [.trsFile, .fileURL], isTargeted: $dropTargeted) { providers in
             receive(providers)
             return true
@@ -187,7 +191,7 @@ struct FilesView: View {
                 showImporter = true
             }
             .help("Copy files from the Mac to the disk (or drag them into the list)")
-            .disabled(document.volume == nil)
+            .disabled(document.volume == nil || readOnly)
             Button { exportFiles(selected, asText: false) } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
@@ -197,7 +201,7 @@ struct FilesView: View {
                 Label("Delete", systemImage: "trash")
             }
             .help("Delete the selected files")
-            .disabled(selected.isEmpty)
+            .disabled(selected.isEmpty || readOnly)
             Toggle(isOn: $showSystem) { Label("System Files", systemImage: "gearshape") }
                 .help("Show system and invisible files")
             Button { showInspector.toggle() } label: { Label("Info", systemImage: "sidebar.right") }
@@ -213,6 +217,7 @@ struct FilesView: View {
 
     /// A drop: files from another window, or from the Finder
     func receive(_ providers: [NSItemProvider]) {
+        if readOnly { message = LSDOSError.readOnly.localizedDescription; return }
         var files: [DraggedFile] = [], urls: [URL] = []
         let lock = NSLock(), group = DispatchGroup()
         for p in providers {
@@ -316,6 +321,7 @@ struct FileInspector: View {
                     }
                     if let error { Text(error).foregroundStyle(.red) }
                 }
+                .disabled(document.volume?.isReadOnly ?? false)
                 Section("Preview") {
                     PreviewText(data: document.contents(of: e))
                 }

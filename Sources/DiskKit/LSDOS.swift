@@ -12,6 +12,15 @@ import Foundation
 //   - an extent is (cylinder, starting granule<<5 | granules-1); a file
 //     has four extents in its primary entry (FPDE), the fifth pair links
 //     to an extension entry (FXDE: FE, DEC) or is FF FF
+//
+// TRSDOS 2.3 (Model I) is laid out the same way. TRSDOS 1.3 (Model III) is
+// read only here; it differs in:
+//   - the directory track is in byte 1 of the boot sector
+//   - directory entries are 48 bytes, 5 per sector ("(c) 1980 Tandy" in the
+//     last 16 bytes); HIT index n is entry n % 5 of sector n / 5 + 2
+//   - 13 extents of (track, starting granule<<5 | granules), which may run
+//     on into the next tracks; the size is ERN * 256 + the EOF byte
+//   - an entry's date is month (byte 1) and year - 1900 (byte 2), no day
 
 public enum LSDOSError: Error, LocalizedError, Equatable {
     case notLSDOS
@@ -20,10 +29,12 @@ public enum LSDOSError: Error, LocalizedError, Equatable {
     case diskFull
     case directoryFull
     case notFound(String)
+    case readOnly
 
     public var errorDescription: String? {
         switch self {
-        case .notLSDOS: "No LS-DOS or LDOS directory found on this disk."
+        case .notLSDOS: "No LS-DOS, LDOS or TRSDOS directory found on this disk."
+        case .readOnly: "TRSDOS 1.3 disks can only be read, not changed."
         case .fileExists(let n): "\(n) already exists on this disk."
         case .invalidName(let n): "\"\(n)\" is not a valid LS-DOS file name."
         case .diskFull: "There is not enough free space on the disk."
@@ -72,7 +83,7 @@ public struct FileDate: Sendable, Equatable, Hashable {
     }
 
     public var date: Date? {
-        Calendar.current.date(from: DateComponents(year: year, month: month, day: day,
+        Calendar.current.date(from: DateComponents(year: year, month: month, day: max(day, 1),
                                                    hour: hour ?? 0, minute: minute ?? 0))
     }
 }
@@ -83,6 +94,8 @@ public struct DirectoryEntry: Identifiable, Hashable, Sendable {
     public let size: Int
     public let granules: Int
     public let extents: [Extent]
+    /// A TRSDOS 1.3 entry (48 bytes, Model III date)
+    public internal(set) var model3 = false
 
     public var id: Int { dec }
 
@@ -102,7 +115,7 @@ public struct DirectoryEntry: Identifiable, Hashable, Sendable {
     public var isInvisible: Bool { raw[0] & 0x08 != 0 }
     public var isPDS: Bool { raw[0] & 0x20 != 0 }
     public var protection: Int { Int(raw[0] & 7) }
-    public var isModified: Bool { raw[1] & 0x40 != 0 }
+    public var isModified: Bool { !model3 && raw[1] & 0x40 != 0 }
     public var recordLength: Int { raw[4] == 0 ? 256 : Int(raw[4]) }
 
     public static let protectionNames = ["FULL", "REMOVE", "RENAME", "WRITE",
@@ -118,9 +131,11 @@ public struct DirectoryEntry: Identifiable, Hashable, Sendable {
         return s
     }
 
+    /// The day is 0 on TRSDOS 1.3, which only keeps the month and year.
     public var date: FileDate? {
         let month = Int(raw[1] & 0x0F)
         guard raw[2] != 0, (1...12).contains(month) else { return nil }
+        if model3 { return FileDate(year: 1900 + Int(raw[2]), month: month, day: 0) }
         let day = Int(raw[2] >> 3)
         let low = Int(raw[2] & 7)
         let field = Int(raw[18]) | Int(raw[19]) << 8
@@ -145,8 +160,13 @@ public enum GranuleState: Sendable, Equatable {
 }
 
 public struct LSDOSVolume: Sendable {
+    public enum DOS: Sendable { case lsdos, trsdos13 }
+
     public internal(set) var image: DiskImage
     public let geometry: Geometry
+    /// LS-DOS, LDOS and TRSDOS 2.3 share a layout; TRSDOS 1.3 differs
+    public let dos: DOS
+    public var isReadOnly: Bool { dos == .trsdos13 }
     /// The logical drive on a hard disk; nil for a floppy
     public let partition: HardDiskPartition?
 
@@ -157,6 +177,7 @@ public struct LSDOSVolume: Sendable {
     public init(image: DiskImage, partition p: HardDiskPartition) throws {
         self.image = image
         partition = p
+        dos = .lsdos
         geometry = Geometry(cylinders: p.cylinders, sides: p.sides, sectorsPerTrack: p.sectorsPerTrack,
                             firstSector: 0, granulesPerTrack: p.granulesPerTrack,
                             directoryCylinder: p.directoryCylinder, doubleDensity: true)
@@ -176,8 +197,17 @@ public struct LSDOSVolume: Sendable {
             self = try LSDOSVolume(image: image, partition: p)
             return
         }
+        do {
+            self = try LSDOSVolume(lsdos: image)
+        } catch {
+            self = try LSDOSVolume(trsdos13: image)
+        }
+    }
+
+    private init(lsdos image: DiskImage) throws {
         self.image = image
         partition = nil
+        dos = .lsdos
         guard let t0 = image.addresses.filter({ $0.cylinder == 0 && $0.head == 0 }).first,
               let boot = image.read(t0), boot.count >= 3 else { throw LSDOSError.notLSDOS }
         let first = t0.sector
@@ -207,6 +237,32 @@ public struct LSDOSVolume: Sendable {
               let dirsys = rawEntry(1), dirsys[0] & 0x10 != 0,
               Self.text(dirsys[5..<13]) == "DIR", Self.text(dirsys[13..<16]) == "SYS"
         else { throw LSDOSError.notLSDOS }
+    }
+
+    private init(trsdos13 image: DiskImage) throws {
+        self.image = image
+        partition = nil
+        dos = .trsdos13
+        guard let t0 = image.addresses.filter({ $0.cylinder == 0 && $0.head == 0 }).first,
+              let boot = image.read(t0), boot.count >= 3 else { throw LSDOSError.notLSDOS }
+        let first = t0.sector
+        let dirtrack = Int(boot[1] & 0x7F)
+        let lastCyl = image.addresses.map(\.cylinder).max() ?? 0
+        let spt = image.addresses.filter { $0.cylinder == 1 && $0.head == 0 }.count
+        let dd = image.isDoubleDensity(SectorAddress(cylinder: dirtrack, head: 0, sector: first))
+        let spg = dd ? 3 : 2
+        guard dirtrack > 0, dirtrack <= lastCyl, spt > 2, spt % spg == 0 else { throw LSDOSError.notLSDOS }
+        geometry = Geometry(cylinders: lastCyl + 1, sides: 1, sectorsPerTrack: spt, firstSector: first,
+                            granulesPerTrack: spt / spg, directoryCylinder: dirtrack, doubleDensity: dd)
+        entrySectors = spt - 2
+        // every directory sector ends in the copyright
+        guard (2..<spt).allSatisfy({ Array(sector(dirtrack, $0)[240..<254]) == Array("(c) 1980 Tandy".utf8) })
+        else { throw LSDOSError.notLSDOS }
+    }
+
+    /// Changes are refused on a disk that is only read
+    func writable() throws {
+        if isReadOnly { throw LSDOSError.readOnly }
     }
 
     // MARK: sectors
@@ -254,6 +310,11 @@ public struct LSDOSVolume: Sendable {
     // MARK: directory
 
     func rawEntry(_ dec: Int) -> [UInt8]? {
+        if dos == .trsdos13 {
+            guard dec >= 0, dec < entrySectors * 5 else { return nil }
+            let sec = sector(geometry.directoryCylinder, dec / 5 + 2)
+            return Array(sec[dec % 5 * 48..<dec % 5 * 48 + 48])
+        }
         let s = dec & 0x1F
         guard s < entrySectors else { return nil }
         let sec = sector(geometry.directoryCylinder, s + 2)
@@ -262,6 +323,7 @@ public struct LSDOSVolume: Sendable {
     }
 
     mutating func putEntry(_ dec: Int, _ e: [UInt8]) throws {
+        try writable()
         let s = dec & 0x1F
         var sec = sector(geometry.directoryCylinder, s + 2)
         sec.replaceSubrange((dec >> 5) * 32..<(dec >> 5) * 32 + 32, with: e)
@@ -272,6 +334,14 @@ public struct LSDOSVolume: Sendable {
     /// the extension entries.
     func extents(of raw: [UInt8]) -> ([DirectoryEntry.Extent], [Int]) {
         var out: [DirectoryEntry.Extent] = []
+        if dos == .trsdos13 {
+            for i in 0..<13 {
+                let c = raw[22 + 2 * i], g = raw[23 + 2 * i]
+                if c == 0xFF { break }
+                if g & 0x1F > 0 { out.append(.init(cylinder: Int(c), startGranule: Int(g >> 5), count: Int(g & 0x1F))) }
+            }
+            return (out, [])
+        }
         var fxdes: [Int] = []
         var e = raw
         for _ in 0..<32 {           // guard against link loops
@@ -292,14 +362,16 @@ public struct LSDOSVolume: Sendable {
 
     public var entries: [DirectoryEntry] {
         var list: [DirectoryEntry] = []
-        for dec in 0..<256 {
+        let model3 = dos == .trsdos13
+        for dec in 0..<(model3 ? entrySectors * 5 : 256) {
             guard let raw = rawEntry(dec), raw[0] & 0x90 == 0x10 else { continue }
             let (ext, _) = extents(of: raw)
             let ern = Int(raw[20]) | Int(raw[21]) << 8
-            let size = raw[3] == 0 ? ern * 256 : max(0, ern - 1) * 256 + Int(raw[3])
+            let size = model3 || raw[3] == 0 ? ern * 256 + (model3 ? Int(raw[3]) : 0)
+                                             : max(0, ern - 1) * 256 + Int(raw[3])
             list.append(DirectoryEntry(dec: dec, raw: raw, size: size,
                                        granules: ext.reduce(0) { $0 + $1.count },
-                                       extents: ext))
+                                       extents: ext, model3: model3))
         }
         return list
     }
@@ -425,6 +497,7 @@ public struct LSDOSVolume: Sendable {
     @discardableResult
     public mutating func addFile(named spec: String, data: [UInt8],
                                  date: FileDate = FileDate(Date())) throws -> DirectoryEntry {
+        try writable()
         let name11 = try Self.encodeName(spec)
         let display = Self.text(name11[0..<8]) + (name11[8] == 0x20 ? "" : "/" + Self.text(name11[8..<11]))
         if entry(named: display) != nil { throw LSDOSError.fileExists(display) }
@@ -533,6 +606,7 @@ public struct LSDOSVolume: Sendable {
     @discardableResult
     public mutating func replaceFile(_ old: DirectoryEntry, data: [UInt8],
                                      date: FileDate = FileDate(Date())) throws -> DirectoryEntry {
+        try writable()
         var v = self
         try v.remove(old)
         let e = try v.addFile(named: old.fileName, data: data, date: date)
@@ -548,6 +622,7 @@ public struct LSDOSVolume: Sendable {
     /// Removes a file the way SYS10 does: free its granules, clear the "in
     /// use" bit of its entries and their HIT bytes.
     public mutating func remove(_ e: DirectoryEntry) throws {
+        try writable()
         guard let raw = rawEntry(e.dec), raw[0] & 0x10 != 0 else {
             throw LSDOSError.notFound(e.fileName)
         }
@@ -572,6 +647,7 @@ public struct LSDOSVolume: Sendable {
     }
 
     public mutating func rename(_ e: DirectoryEntry, to spec: String) throws {
+        try writable()
         let name11 = try Self.encodeName(spec)
         let newName = Self.text(name11[0..<8]) + (name11[8] == 0x20 ? "" : "/" + Self.text(name11[8..<11]))
         if newName != e.fileName, entry(named: newName) != nil { throw LSDOSError.fileExists(newName) }
@@ -586,12 +662,14 @@ public struct LSDOSVolume: Sendable {
 
     public mutating func setAttributes(_ e: DirectoryEntry, system: Bool, invisible: Bool,
                                        protection: Int) throws {
+        try writable()
         guard var raw = rawEntry(e.dec) else { throw LSDOSError.notFound(e.fileName) }
         raw[0] = (raw[0] & 0xB0) | (system ? 0x40 : 0) | (invisible ? 0x08 : 0) | UInt8(protection & 7)
         try putEntry(e.dec, raw)
     }
 
     public mutating func setDiskName(_ name: String) throws {
+        try writable()
         var g = gat
         let n = String(name.uppercased().filter { $0.isASCII && !$0.isNewline }.prefix(8))
         g.replaceSubrange(0xD0..<0xD8, with: Array(n.padding(toLength: 8, withPad: " ", startingAt: 0).utf8))

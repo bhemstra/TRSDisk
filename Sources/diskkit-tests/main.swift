@@ -414,7 +414,10 @@ func makeTRSDOS13() -> [UInt8] {
     gat[0] = 0x3F; gat[17] = 0x3F; gat[2] = 0x3F; gat[3] = 0x3F; gat[4] = 0x07; gat[10] = 0x03
     gat.replaceSubrange(0xD0..<0xE0, with: Array("DATA13  08/25/82".utf8))
     sectors[[17, 1]] = gat
-    sectors[[17, 2]] = [UInt8](repeating: 0, count: 256)
+    var hit = [UInt8](repeating: 0, count: 256)
+    hit[0] = LSDOSVolume.hash(Array("BIG     DAT".utf8))
+    hit[1] = LSDOSVolume.hash(Array("SMALL   TXT".utf8))
+    sectors[[17, 2]] = hit
     var dir = [UInt8](repeating: 0, count: 240) + Array("(c) 1980 Tandy  ".utf8)
     func entry(_ k: Int, _ name: String, eof: Int, sectors ern: Int, _ ext: [UInt8], month: UInt8, year: UInt8) {
         var e = [UInt8](repeating: 0xFF, count: 48)
@@ -448,10 +451,10 @@ func makeTRSDOS13() -> [UInt8] {
     return header + data
 }
 
-test("TRSDOS 1.3 disk, read only") {
+test("TRSDOS 1.3 disk") {
     let image = try DiskImage(data: Data(makeTRSDOS13()))
     var v = try LSDOSVolume(image: image)
-    expect(v.dos == .trsdos13 && v.isReadOnly && v.diskName == "DATA13")
+    expect(v.dos == .trsdos13 && v.diskName == "DATA13")
     expect(v.geometry.granulesPerTrack == 6 && v.geometry.firstSector == 1 && v.geometry.directoryCylinder == 17)
     expect(v.entries.map(\.fileName) == ["BIG/DAT", "SMALL/TXT"], "\(v.entries.map(\.fileName))")
     let big = v.entries[0]
@@ -460,14 +463,35 @@ test("TRSDOS 1.3 disk, read only") {
     let data = v.read(big)
     expect(data.count == big.size && (0..<46).allSatisfy { data[$0 * 256] == UInt8($0) })
     expect(v.check().isEmpty, "\(v.check())")
-    do {
-        try v.addFile(named: "NEW/TXT", data: [1, 2, 3])
-        expect(false, "addFile on TRSDOS 1.3")
-    } catch { expect(error as? LSDOSError == .readOnly) }
-    do {
-        try v.remove(big)
-        expect(false, "remove on TRSDOS 1.3")
-    } catch { expect(error as? LSDOSError == .readOnly) }
+}
+
+test("TRSDOS 1.3 write, rename, remove") {
+    var v = try LSDOSVolume(image: try DiskImage(data: Data(makeTRSDOS13())))
+    let free = v.freeGranules
+    // 100 granules: runs on over track boundaries, skips the directory track
+    let text = (0..<(100 * 768 - 7)).map { UInt8($0 % 251) }
+    let e = try v.addFile(named: "LONG/TXT", data: text, date: FileDate(year: 1983, month: 2, day: 9))
+    expect(e.dec == 2 && e.size == text.count && e.granules == 100 && e.model3, "\(e.dec) \(e.size) \(e.granules)")
+    expect(e.extents.allSatisfy { $0.count <= 31 } && e.extents.count <= 13)
+    // no extent covers the directory track
+    expect(!e.extents.contains { $0.cylinder * 6 + $0.startGranule <= 17 * 6 + 5
+                                 && $0.cylinder * 6 + $0.startGranule + $0.count > 17 * 6 }, "\(e.extents)")
+    expect(e.date == FileDate(year: 1983, month: 2, day: 0) && e.raw[3] == UInt8(text.count & 0xFF)
+           && Int(e.raw[20]) | Int(e.raw[21]) << 8 == text.count / 256)
+    expect(v.read(e) == text && v.freeGranules == free - 100 && v.check().isEmpty, "\(v.check())")
+    // what TRSDOS 1.3 reads back: the image, decoded afresh
+    var w = try LSDOSVolume(image: try DiskImage(data: v.image.data))
+    expect(w.dos == .trsdos13 && w.entry(named: "LONG/TXT").map { w.read($0) } == text)
+    try w.rename(w.entry(named: "LONG/TXT")!, to: "SHORT/DOC")
+    try w.setAttributes(w.entry(named: "SHORT/DOC")!, system: false, invisible: true, protection: 5)
+    let r = w.entry(named: "SHORT/DOC")!
+    expect(r.isInvisible && r.protection == 5 && w.check().isEmpty, "\(w.check())")
+    try w.remove(r)
+    expect(w.entries.map(\.fileName) == ["BIG/DAT", "SMALL/TXT"] && w.freeGranules == free && w.check().isEmpty)
+    let again = try w.replaceFile(w.entry(named: "SMALL/TXT")!, data: Array("HELLO".utf8))
+    expect(w.read(again) == Array("HELLO".utf8) && w.check().isEmpty, "\(w.check())")
+    try w.setDiskName("NEWNAME")
+    expect(w.diskName == "NEWNAME")
 }
 
 test("hard disk partitions") {

@@ -220,19 +220,17 @@ struct InfoView: View {
             }
             if let v = document.volume {
                 let g = v.geometry
-                Section(v.isReadOnly ? "TRSDOS 1.3 file system (read only)" : "LS-DOS file system") {
+                Section(v.dos == .trsdos13 ? "TRSDOS 1.3 file system" : "LS-DOS file system") {
                     LabeledContent("Cylinders", value: "\(g.cylinders)")
                     LabeledContent("Sides", value: "\(g.sides)")
                     LabeledContent("Density", value: g.doubleDensity ? "Double" : "Single")
                     LabeledContent("Sectors per track", value: "\(g.sectorsPerTrack)")
                     LabeledContent("Granules", value: "\(g.granulesPerTrack) per track, \(g.sectorsPerGranule) sectors each")
-                    LabeledContent("Directory", value: "cylinder \(g.directoryCylinder), \(v.entrySectors * (v.isReadOnly ? 5 : 8)) entries")
+                    LabeledContent("Directory", value: "cylinder \(g.directoryCylinder), \(v.entrySectors * (v.dos == .trsdos13 ? 5 : 8)) entries")
                     LabeledContent("Files", value: "\(v.entries.count)")
                     LabeledContent("Free", value: "\(v.freeBytes.formatted()) bytes (\(v.freeGranules) granules)")
                     LabeledContent("Date", value: v.diskDate)
-                    if v.isReadOnly {
-                        LabeledContent("Name", value: v.diskName)
-                    } else { HStack {
+                    HStack {
                         TextField("Disk name", text: $name)
                         Button("Rename Disk") {
                             do {
@@ -241,7 +239,7 @@ struct InfoView: View {
                             } catch { self.error = error.localizedDescription }
                         }
                         .disabled(name.uppercased() == v.diskName)
-                    } }
+                    }
                     if let error { Text(error).foregroundStyle(.red) }
                 }
                 Section("Check") {

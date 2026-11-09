@@ -46,8 +46,6 @@ struct FilesView: View {
     }
 
     var selected: [DirectoryEntry] { entries.filter { selection.contains($0.dec) } }
-    /// TRSDOS 1.3: files can be read and exported only
-    var readOnly: Bool { document.volume?.isReadOnly ?? false }
 
     var body: some View {
         Group {
@@ -157,16 +155,16 @@ struct FilesView: View {
                 Button("Export as Text (CR → LF)…") { exportFiles(list, asText: true) }
                 Divider()
                 if list.count == 1 {
-                    Button("Rename…") { newName = list[0].fileName; renaming = list[0] }.disabled(readOnly)
+                    Button("Rename…") { newName = list[0].fileName; renaming = list[0] }
                     Button("Info") { selection = ids; showInspector = true }
                 }
-                Button("Delete", role: .destructive) { confirmDelete = list }.disabled(readOnly)
+                Button("Delete", role: .destructive) { confirmDelete = list }
             }
         } primaryAction: { ids in
             selection = ids
             showInspector = true
         }
-        .onDeleteCommand { if !selected.isEmpty, !readOnly { confirmDelete = selected } }
+        .onDeleteCommand { if !selected.isEmpty { confirmDelete = selected } }
         .onDrop(of: [.trsFile, .fileURL], isTargeted: $dropTargeted) { providers in
             receive(providers)
             return true
@@ -191,7 +189,7 @@ struct FilesView: View {
                 showImporter = true
             }
             .help("Copy files from the Mac to the disk (or drag them into the list)")
-            .disabled(document.volume == nil || readOnly)
+            .disabled(document.volume == nil)
             Button { exportFiles(selected, asText: false) } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
@@ -201,7 +199,7 @@ struct FilesView: View {
                 Label("Delete", systemImage: "trash")
             }
             .help("Delete the selected files")
-            .disabled(selected.isEmpty || readOnly)
+            .disabled(selected.isEmpty)
             Toggle(isOn: $showSystem) { Label("System Files", systemImage: "gearshape") }
                 .help("Show system and invisible files")
             Button { showInspector.toggle() } label: { Label("Info", systemImage: "sidebar.right") }
@@ -217,7 +215,6 @@ struct FilesView: View {
 
     /// A drop: files from another window, or from the Finder
     func receive(_ providers: [NSItemProvider]) {
-        if readOnly { message = LSDOSError.readOnly.localizedDescription; return }
         var files: [DraggedFile] = [], urls: [URL] = []
         let lock = NSLock(), group = DispatchGroup()
         for p in providers {
@@ -321,7 +318,6 @@ struct FileInspector: View {
                     }
                     if let error { Text(error).foregroundStyle(.red) }
                 }
-                .disabled(document.volume?.isReadOnly ?? false)
                 Section("Preview") {
                     PreviewText(data: document.contents(of: e))
                 }

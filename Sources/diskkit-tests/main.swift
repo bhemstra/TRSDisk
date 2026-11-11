@@ -554,6 +554,16 @@ test("Model II hard disk with 512 byte sectors") {
     expect(v.check().isEmpty && v.entries.contains { $0.fileName == "TEST/TXT" }, "\(v.check())")
 }
 
+test("hard disk whose header says 256 sectors per cylinder") {
+    // 4 heads formatted, but byte 29 = 0 (256 sectors, 8 heads), as some
+    // emulators write it; the GAT's media data block tells
+    var bytes = makeHardDisk(cylinders: 40, heads: 4, Array(hdParts[0..<1]), mediaBlock: true)
+    bytes[29] = 0
+    let hdv = try HDVImage(bytes: bytes)
+    expect(hdv.heads == 4, "\(hdv.heads) heads")
+    expect(HardDiskPartition.find(in: hdv).map(\.name) == ["HARDA"])
+}
+
 test("hard disk write, read, remove") {
     let image = try DiskImage(data: Data(makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true)))
     guard case .hdv(let hdv) = image else { return expect(false, "not HDV") }

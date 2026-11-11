@@ -10,7 +10,11 @@ import Foundation
 //
 // trs80gp's Model II hard disks flag 512 byte sectors in header byte 8
 // (bit 3, next to the Model II bit 1). LS-DOS uses the first 256 bytes of
-// each; the heads come from the GAT when the header doesn't give them.
+// each.
+//
+// Without heads in byte 26 the sectors per cylinder in byte 29 can be
+// wrong too (0 for 256, while LS-DOS formatted 4 heads), so a GAT whose
+// media data block puts it exactly where it is wins over byte 29.
 
 public struct HDVImage: Sendable {
     public static let sectorsPerTrack = 32
@@ -32,8 +36,10 @@ public struct HDVImage: Sendable {
         // cylinder in byte 29 (0 meaning 256)
         let slotSize = bytes[8] & 0x08 != 0 ? 512 : 256
         var heads = Int(bytes[26])
-        if heads == 0, slotSize == 512 {
-            heads = Self.headsFromGAT(bytes, slotSize: slotSize) ?? 4
+        if heads == 0, let h = Self.headsFromGAT(bytes, slotSize: slotSize) {
+            heads = h
+        } else if heads == 0, slotSize == 512 {
+            heads = 4
         } else if heads == 0 {
             let spc = bytes[29] == 0 ? 256 : Int(bytes[29])
             guard spc % Self.sectorsPerTrack == 0 else { throw DiskImageError.unrecognizedFormat }
@@ -191,24 +197,34 @@ public struct HardDiskPartition: Sendable, Hashable, Identifiable {
             && (Array(gat[0xF6..<0xF9]) == [0x52, 0x53, 0x48] || Array(gat[0xF6..<0xF9]) == [0x36, 0x33, 0x31])
     }
 
+    /// The partition the media data block describes, when it fits where
+    /// the GAT was found
+    static func mediaBlockLayout(_ gat: [UInt8], cylinder: Int, head: Int, dircyl: Int) -> HardDiskPartition? {
+        guard hasMediaBlock(gat) else { return nil }
+        let double = gat[0xCD] & 0x20 != 0
+        let flag1 = gat[0xF9], flag2 = gat[0xFA], curcyl = gat[0xFB], maxcyl = gat[0xFC]
+        let geo = gat[0xFD], gran = gat[0xFE]
+        let start = Int(flag1 & 3) << 8 | Int(curcyl)
+        let heads = Int(geo >> 5) + 1
+        let gpt = Int(gran >> 5) + 1, spg = Int(gran & 0x1F) + 1
+        guard Int(geo & 0x1F) + 1 == HDVImage.sectorsPerTrack, gpt * spg == heads * HDVImage.sectorsPerTrack,
+              Int(gat[0xFF]) == dircyl, Int(flag2 & 0x0F) == head,
+              start * (double ? 2 : 1) == cylinder else { return nil }
+        return HardDiskPartition(cylinderOffset: cylinder, headOffset: head, cylinders: Int(maxcyl) + 1,
+                                 heads: heads, doubleCylinders: double, directoryCylinder: dircyl,
+                                 granulesPerTrack: gpt, name: "")
+    }
+
     static func layout(_ gat: [UInt8], disk: HDVImage, cylinder: Int, head: Int,
                        dircyl: Int) -> HardDiskPartition? {
         let double = gat[0xCD] & 0x20 != 0
         var p: HardDiskPartition
-        if hasMediaBlock(gat) {
-            let flag1 = gat[0xF9], flag2 = gat[0xFA], curcyl = gat[0xFB], maxcyl = gat[0xFC]
-            let geo = gat[0xFD], gran = gat[0xFE]
-            let start = Int(flag1 & 3) << 8 | Int(curcyl)
-            let heads = Int(geo >> 5) + 1
-            let gpt = Int(gran >> 5) + 1, spg = Int(gran & 0x1F) + 1
-            guard Int(geo & 0x1F) + 1 == HDVImage.sectorsPerTrack, gpt * spg == heads * HDVImage.sectorsPerTrack,
-                  Int(gat[0xFF]) == dircyl, Int(flag2 & 0x0F) == head,
-                  start * (double ? 2 : 1) == cylinder else { return nil }
-            p = HardDiskPartition(cylinderOffset: cylinder, headOffset: head, cylinders: Int(maxcyl) + 1,
-                                  heads: heads, doubleCylinders: double, directoryCylinder: dircyl,
-                                  granulesPerTrack: gpt, name: "")
+        if let m = mediaBlockLayout(gat, cylinder: cylinder, head: head, dircyl: dircyl) {
+            p = m
         } else {
-            // LDOS 5.x and LS-DOS 6.x only: other DOSes lay out their GATs differently
+            // LDOS 5.x and LS-DOS 6.x only: other DOSes lay out their GATs differently.
+            // Also when the media data block doesn't fit (a stale one, say
+            // with 24 sectors per track): LS-DOS goes by its DCT, not the block.
             guard (0x50...0x53).contains(gat[0xCB]) || (0x60...0x63).contains(gat[0xCB]) else { return nil }
             let heads = disk.heads - head
             let gpt = Int(gat[0xCD] & 7) + 1

@@ -135,7 +135,8 @@ public struct DirectoryEntry: Identifiable, Hashable, Sendable {
     public var date: FileDate? {
         let month = Int(raw[1] & 0x0F)
         guard raw[2] != 0, (1...12).contains(month) else { return nil }
-        if model3 { return FileDate(year: 1900 + Int(raw[2]), month: month, day: 0) }
+        // two digit years; TRSDOS 1.3 came out in 1980
+        if model3 { return FileDate(year: (raw[2] < 80 ? 2000 : 1900) + Int(raw[2]), month: month, day: 0) }
         let day = Int(raw[2] >> 3)
         let low = Int(raw[2] & 7)
         let field = Int(raw[18]) | Int(raw[19]) << 8
@@ -556,7 +557,7 @@ public struct LSDOSVolume: Sendable {
             guard let slot = slots.first else { throw LSDOSError.directoryFull }
             try writeData(data, extents)
             var e = [UInt8](repeating: 0xFF, count: 48)
-            e.replaceSubrange(0..<5, with: [0x10, UInt8(date.month), UInt8(max(0, min(255, date.year - 1900))),
+            e.replaceSubrange(0..<5, with: [0x10, UInt8(date.month), UInt8(date.year % 100),
                                             UInt8(data.count & 0xFF), 0])
             e.replaceSubrange(5..<16, with: name11)
             e.replaceSubrange(16..<20, with: [0xEF, 0x5C, 0xEF, 0x5C])          // no passwords
@@ -621,7 +622,8 @@ public struct LSDOSVolume: Sendable {
     }
 
     /// Writes a file's data into the granules of its extents, padding the
-    /// last one with zeros.
+    /// last one with zeros. TRSDOS 1.3 writes file data with the F8 data
+    /// mark and reads FB sectors as empty.
     mutating func writeData(_ data: [UInt8], _ extents: [DirectoryEntry.Extent]) throws {
         let geo = geometry
         for (i, a) in granules(extents).enumerated() {
@@ -630,7 +632,12 @@ public struct LSDOSVolume: Sendable {
                 let n = i * geo.sectorsPerGranule + k
                 var chunk = n * 256 < data.count ? Array(data[(n * 256)..<min(data.count, n * 256 + 256)]) : []
                 chunk += [UInt8](repeating: 0, count: 256 - chunk.count)
-                try putSector(cyl, gi * geo.sectorsPerGranule + k, chunk)
+                if dos == .trsdos13 {
+                    try image.write(address(cylinder: cyl, logical: gi * geo.sectorsPerGranule + k), chunk,
+                                    dataMark: 0xF8)
+                } else {
+                    try putSector(cyl, gi * geo.sectorsPerGranule + k, chunk)
+                }
             }
         }
     }

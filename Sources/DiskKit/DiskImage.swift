@@ -130,4 +130,23 @@ public enum DiskImage: Sendable {
             try h.write(a, data)
         }
     }
+
+    /// Writes a sector with a given data address mark (FB normal, F8
+    /// deleted); a hard disk has none.
+    public mutating func write(_ a: SectorAddress, _ data: [UInt8], dataMark dam: UInt8) throws {
+        try write(a, data)
+        switch self {
+        case .dmk(var d):
+            if d.dataMark(a) == dam { return }
+            self = Self.placeholder
+            defer { self = .dmk(d) }
+            try d.setDataMark(a, dam)
+        case .jv3(var j):
+            self = Self.placeholder
+            defer { self = .jv3(j) }
+            try j.setDataMark(a, dam)
+        case .hdv:
+            break
+        }
+    }
 }

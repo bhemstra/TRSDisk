@@ -37,7 +37,7 @@ func file(_ v: LSDOSVolume, _ name: String) -> DirectoryEntry {
 
 var args = Array(CommandLine.arguments.dropFirst())
 guard args.count >= 2 else {
-    fail("usage: dmktool ls|get|put|rm|new|check|fix IMAGE ...")
+    fail("usage: dmktool ls|get|put|rm|new|new13|check|fix IMAGE ...")
 }
 let cmd = args.removeFirst(), path = args.removeFirst()
 
@@ -76,6 +76,8 @@ do {
         }
         save(try LSDOSVolume.format(cylinders: c, sides: s, name: args.count > 2 ? args[2] : "DATA",
                                     size: c == 77 ? .eightInch : .fiveInch), path)
+    case "new13":
+        save(try LSDOSVolume.formatTRSDOS13(name: args.first ?? "DATA"), path)
     case "check":
         let v = open(path)
         let problems = v.check()

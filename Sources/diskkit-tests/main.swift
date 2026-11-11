@@ -494,6 +494,44 @@ test("TRSDOS 1.3 write, rename, remove") {
     expect(w.diskName == "NEWNAME")
 }
 
+test("TRSDOS 1.3 format") {
+    var v = try LSDOSVolume.formatTRSDOS13(name: "fresh", date: FileDate(year: 1982, month: 8, day: 25))
+    expect(v.dos == .trsdos13 && v.diskName == "FRESH" && v.diskDate == "08/25/82")
+    expect(v.geometry.cylinders == 40 && v.geometry.granulesPerTrack == 6 && v.geometry.firstSector == 1)
+    expect(v.entries.isEmpty && v.freeGranules == 39 * 6 - 1 && v.check().isEmpty, "\(v.freeGranules) \(v.check())")
+    let text = Array(repeating: Array("A LINE\r".utf8), count: 500).flatMap { $0 }
+    let e = try v.addFile(named: "TEXT/TXT", data: text, date: FileDate(year: 2026, month: 11, day: 11))
+    expect(v.read(e) == text && v.check().isEmpty)
+    // file data gets F8, which TRSDOS 1.3 writes and expects; years have two digits
+    let x = e.extents[0]
+    if case .dmk(let d) = v.image {
+        expect(d.dataMark(SectorAddress(cylinder: x.cylinder, head: 0, sector: x.startGranule * 3 + 1)) == 0xF8)
+    }
+    expect(e.raw[2] == 26 && e.date == FileDate(year: 2026, month: 11, day: 0))
+    let w = try LSDOSVolume(image: try DiskImage(data: v.image.data))
+    expect(w.dos == .trsdos13 && w.entries.map(\.fileName) == ["TEXT/TXT"])
+}
+
+// The same disk formatted by TRSDOS 1.3 in trs80gp (FORMAT :1, name DATA13,
+// password PASSWORD, 11/11/26): TRSDISK_M3REF=path/to/trs80-disk1-0.dsk.
+// Only the boot loader (track 0, sectors 1 and 2) is ours, not Tandy's.
+if let ref = ProcessInfo.processInfo.environment["TRSDISK_M3REF"] {
+    test("TRSDOS 1.3 format matches FORMAT") {
+        guard case .dmk(var theirs) = try DiskImage(data: Data(contentsOf: URL(fileURLWithPath: ref))),
+              case .dmk(var ours) = try LSDOSVolume.formatTRSDOS13(
+                  name: "DATA13", date: FileDate(year: 2026, month: 11, day: 11)).image
+        else { expect(false, "not DMK"); return }
+        for s in [1, 2] {
+            let a = SectorAddress(cylinder: 0, head: 0, sector: s)
+            try theirs.write(a, [UInt8](repeating: 0, count: 256))
+            try ours.write(a, [UInt8](repeating: 0, count: 256))
+        }
+        let diff = zip(ours.bytes, theirs.bytes).enumerated().filter { $1.0 != $1.1 }.map(\.offset)
+        expect(ours.bytes.count == theirs.bytes.count && diff.isEmpty,
+               "\(ours.bytes.count) vs \(theirs.bytes.count), \(diff.count) bytes differ, first at \(diff.first ?? -1)")
+    }
+}
+
 test("hard disk partitions") {
     let hdv = try HDVImage(bytes: makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true))
     expect(hdv.heads == 4 && hdv.cylinders == 160)

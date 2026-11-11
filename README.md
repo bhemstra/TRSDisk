@@ -15,7 +15,10 @@ format; JV3 images and HDV hard disks can be opened and edited too.
 - **TRSDOS:** TRSDOS 2.3 (Model I) disks share the LDOS layout and work like
   any other. TRSDOS 1.3 (Model III) disks, with 48 byte directory entries,
   can be read and written too (adding, replacing, removing, renaming,
-  attributes, disk name).
+  attributes, disk name). New Disk (or `dmktool new13`) creates an empty
+  TRSDOS 1.3 data disk laid out byte for byte as its FORMAT does, apart
+  from the boot sector, which shows "Not a SYSTEM Disk" with code of its
+  own; the master password is PASSWORD.
 - **Start:** a welcome window with New Disk, Open Disk and the recently
   opened images.
 - **Hard disks:** HDV images as used by trs80gp, xtrs, sdltrs and FreHD

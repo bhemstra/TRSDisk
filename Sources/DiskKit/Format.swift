@@ -45,6 +45,61 @@ extension LSDOSVolume {
         return code + [UInt8](repeating: 0, count: 256 - code.count)
     }()
 
+    /// Physical sector order of TRSDOS 1.3 FORMAT: 1, 4, 7 ... 16, 2, 5 ...
+    /// on every track
+    static let m3Interleave = (1...3).flatMap { Array(stride(from: $0, through: 18, by: 3)) }
+
+    /// TRSDOS 1.3 fills every sector it formats with this
+    static let m3Fill = [UInt8](repeating: 0xE5, count: 240) + Array("(c) 1980 Tandy  ".utf8)
+
+    /// The boot sector of a TRSDOS 1.3 data disk. The ROM loads it to 4300H
+    /// and jumps there; it shows a message the way FORMAT's does (Tandy's
+    /// loader isn't copied). Byte 1 is the directory track.
+    ///     4300  FE 11      CP   11H        ; directory track 17
+    ///     4302  21 0A 43   LD   HL,MSG
+    ///     4305  CD 1B 02   CALL 021BH      ; ROM: display message
+    ///     4308  18 FE      JR   $
+    ///     430A  MSG: 'Not a SYSTEM Disk',0DH
+    static let m3DataDiskBoot: [UInt8] = {
+        let code: [UInt8] = [0xFE, 0x11, 0x21, 0x0A, 0x43, 0xCD, 0x1B, 0x02, 0x18, 0xFE]
+            + Array("Not a SYSTEM Disk".utf8) + [0x0D]
+        return code + [UInt8](repeating: 0, count: 256 - code.count)
+    }()
+
+    /// Creates a new, empty TRSDOS 1.3 (Model III) data disk in DMK format,
+    /// laid out the way its FORMAT does it: 40 single sided tracks of 18
+    /// double density sectors numbered from 1, directory on track 17,
+    /// master password PASSWORD.
+    public static func formatTRSDOS13(name: String, date: FileDate = FileDate(Date())) throws -> LSDOSVolume {
+        let dirtrack = 17
+        let blank = DMKImage.blank(cylinders: 40, sides: 1, layout: .modelIII,
+                                   sectorOrder: { _, _ in m3Interleave },
+                                   dataMark: { c, _, s in c == 0 && s <= 2 ? 0xF8 : 0xFB },
+                                   fill: m3Fill)
+        var image = DiskImage.dmk(blank)
+        func put(_ c: Int, _ s: Int, _ data: [UInt8]) throws {
+            try image.write(SectorAddress(cylinder: c, head: 0, sector: s), data)
+        }
+        try put(0, 1, m3DataDiskBoot)
+        // GAT: granule 0 of track 0 for the boot sector, the directory track
+        var gat = [UInt8](repeating: 0, count: 256)
+        gat[0] = 0x01
+        gat[dirtrack] = 0x3F
+        gat[0xCE] = 0xD3; gat[0xCF] = 0x8F                 // PASSWORD
+        let diskName = String(name.uppercased().filter { $0.isASCII }.prefix(8))
+        gat.replaceSubrange(0xD0..<0xD8, with: Array(diskName.padding(toLength: 8, withPad: " ", startingAt: 0).utf8))
+        let d = String(format: "%02d/%02d/%02d", date.month, date.day, date.year % 100)
+        gat.replaceSubrange(0xD8..<0xE0, with: Array(d.utf8))
+        try put(dirtrack, 1, gat)
+        // HIT: no files, no system files
+        var hit = [UInt8](repeating: 0, count: 256)
+        for i in 0xE0..<0x100 { hit[i] = 0xFF }
+        try put(dirtrack, 2, hit)
+        let empty = [UInt8](repeating: 0, count: 240) + Array("(c) 1980 Tandy  ".utf8)
+        for s in 3...18 { try put(dirtrack, s, empty) }
+        return try LSDOSVolume(image: image)
+    }
+
     /// Creates a new, empty LS-DOS 6.3.1 data disk in DMK format, laid out
     /// the way FORMAT does it (GAT, HIT, BOOT/SYS and DIR/SYS entries, Media
     /// Data Block): double density, 18 sectors of 256 bytes per track for a

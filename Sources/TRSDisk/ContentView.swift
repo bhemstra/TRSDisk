@@ -97,6 +97,7 @@ struct FreeSpaceFooter: View {
 struct NewDiskSheet: View {
     @ObservedObject var document: DiskDocument
     @Environment(\.undoManager) private var undo
+    @State private var dos = LSDOSVolume.DOS.lsdos
     @State private var size = DiskSize.fiveInch
     @State private var cylinders = 40
     @State private var sides = 1
@@ -105,18 +106,29 @@ struct NewDiskSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("New LS-DOS Disk").font(.title2.bold())
-            Text(size == .fiveInch
+            Text("New Disk").font(.title2.bold())
+            Text(dos == .trsdos13
+                 ? "Creates an empty TRSDOS 1.3 data disk for the Model III in DMK format, the same as its FORMAT does: 40 single sided tracks of 18 double density sectors of 256 bytes. The master password is PASSWORD."
+                 : size == .fiveInch
                  ? "Creates an empty LS-DOS 6.3.1 data disk in DMK format, the same as FORMAT does: double density, 18 sectors of 256 bytes per track."
                  : "Creates an empty 8\" data disk for LS-DOS 6.3.1 on the Model II/12/16 in DMK format, the same as its FORMAT does: double density, 77 tracks of 30 sectors of 256 bytes.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Form {
+                Picker("System:", selection: $dos) {
+                    Text("LS-DOS 6.3.1").tag(LSDOSVolume.DOS.lsdos)
+                    Text("TRSDOS 1.3 (Model III)").tag(LSDOSVolume.DOS.trsdos13)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: dos) {
+                    if dos == .trsdos13 { size = .fiveInch; cylinders = 40; sides = 1 }
+                }
                 Picker("Size:", selection: $size) {
                     Text("5¼\" (Model III/4)").tag(DiskSize.fiveInch)
                     Text("8\" (Model II)").tag(DiskSize.eightInch)
                 }
                 .pickerStyle(.segmented)
+                .disabled(dos == .trsdos13)
                 .onChange(of: size) {
                     if !size.cylinderChoices.contains(cylinders) { cylinders = size == .fiveInch ? 40 : 77 }
                 }
@@ -124,16 +136,19 @@ struct NewDiskSheet: View {
                     ForEach(size.cylinderChoices, id: \.self) { Text("\($0)").tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .disabled(size.cylinderChoices.count == 1)
+                .disabled(size.cylinderChoices.count == 1 || dos == .trsdos13)
                 Picker("Sides:", selection: $sides) {
                     Text("Single sided").tag(1)
                     Text("Double sided").tag(2)
                 }
                 .pickerStyle(.segmented)
+                .disabled(dos == .trsdos13)
                 TextField("Disk name:", text: $name)
                 LabeledContent("Capacity:") {
-                    // all granules but the directory cylinder and BOOT/SYS
-                    Text("\(((cylinders - 1) * size.granulesPerTrack * sides - 1) * size.bytesPerGranule / 1024)K")
+                    // all granules but the directory cylinder and BOOT/SYS;
+                    // TRSDOS 1.3 has 6 granules of 3 sectors per track
+                    Text(dos == .trsdos13 ? "\((39 * 6 - 1) * 768 / 1024)K"
+                         : "\(((cylinders - 1) * size.granulesPerTrack * sides - 1) * size.bytesPerGranule / 1024)K")
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
@@ -146,7 +161,7 @@ struct NewDiskSheet: View {
                 .keyboardShortcut(.cancelAction)
                 Button("Create") {
                     do {
-                        try document.format(cylinders: cylinders, sides: sides, name: name, size: size, undo: nil)
+                        try document.format(cylinders: cylinders, sides: sides, name: name, size: size, dos: dos, undo: nil)
                         undo?.removeAllActions()
                         document.needsSetup = false
                     } catch {

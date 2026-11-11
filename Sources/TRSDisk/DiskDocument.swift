@@ -118,8 +118,9 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
 
     /// Replaces the disk with a freshly formatted one.
     func format(cylinders: Int, sides: Int, name: String, size: DiskSize = .fiveInch,
-                undo: UndoManager?) throws {
-        let v = try LSDOSVolume.format(cylinders: cylinders, sides: sides, name: name, size: size)
+                dos: LSDOSVolume.DOS = .lsdos, undo: UndoManager?) throws {
+        let v = dos == .trsdos13 ? try LSDOSVolume.formatTRSDOS13(name: name)
+                                 : try LSDOSVolume.format(cylinders: cylinders, sides: sides, name: name, size: size)
         setImage(v.image, old: image, action: "Format Disk", undo: undo)
     }
 

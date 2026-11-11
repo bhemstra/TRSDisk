@@ -18,7 +18,8 @@ public enum CRC16 {
 /// each starting with a table of 64 pointers to the sector ID address marks.
 ///
 /// Single density bytes are stored twice unless the header says otherwise.
-/// Writing a sector rewrites its data field and data CRC in place.
+/// Writing a sector rewrites its data field and data CRC in place, plus the
+/// FF the controller leaves after the CRC.
 public struct DMKImage: Sendable {
     public private(set) var bytes: [UInt8]
     public let trackCount: Int
@@ -106,8 +107,11 @@ public struct DMKImage: Sendable {
         guard let l = locations[a] else { throw DiskImageError.noSuchSector(a) }
         guard data.count == l.size else { throw DiskImageError.sizeMismatch }
         let crc = CRC16.ccitt((l.doubleDensity ? [0xA1, 0xA1, 0xA1] : []) + [l.dam] + data)
-        for (i, b) in (data + [UInt8(crc >> 8), UInt8(crc & 0xFF)]).enumerated() {
-            for k in 0..<l.step { bytes[l.dataOffset + i * l.step + k] = b }
+        let trackEnd = 16 + ((l.dataOffset - 16) / trackLength + 1) * trackLength
+        for (i, b) in (data + [UInt8(crc >> 8), UInt8(crc & 0xFF), 0xFF]).enumerated() {
+            for k in 0..<l.step where l.dataOffset + i * l.step + k < min(trackEnd, bytes.count) {
+                bytes[l.dataOffset + i * l.step + k] = b
+            }
         }
     }
 
@@ -140,6 +144,7 @@ public struct DMKImage: Sendable {
         public var gap1: Int            // 4E before the first sector
         public var gap3: [UInt8]        // after each sector's data CRC
         public var lastByte: UInt8?     // at the very end of the track
+        public var idSync = 12          // 00 bytes before each ID field
 
         /// FORMAT's 5" double density table
         public static let fiveInch = TrackLayout(length: 0x1900, gap1: 32,
@@ -147,6 +152,9 @@ public struct DMKImage: Sendable {
         /// FORMAT's 8" double density table (Model II), as trs80gp records it
         public static let eightInch = TrackLayout(length: 0x2930, gap1: 20,
                                                   gap3: [0xFF] + [UInt8](repeating: 0x4E, count: 17), lastByte: 0)
+        /// TRSDOS 1.3 FORMAT on the Model III, as trs80gp records it
+        public static let modelIII = TrackLayout(length: 0x18EA, gap1: 64,
+                                                 gap3: [UInt8](repeating: 0x4E, count: 24), lastByte: 0, idSync: 8)
     }
 
     /// Builds an unformatted-looking image: every track formatted as MFM with
@@ -180,7 +188,7 @@ public struct DMKImage: Sendable {
         var t = [UInt8](repeating: 0x4E, count: layout.gap1)
         for (i, s) in sectorOrder.enumerated() {
             let dam = damFor(s)
-            t += [UInt8](repeating: 0x00, count: 12) + [0xA1, 0xA1, 0xA1]
+            t += [UInt8](repeating: 0x00, count: layout.idSync) + [0xA1, 0xA1, 0xA1]
             let idam = 128 + t.count
             ptrs[2 * i] = UInt8(idam & 0xFF)
             ptrs[2 * i + 1] = UInt8(idam >> 8) | 0x80
@@ -204,7 +212,7 @@ public struct DMKImage: Sendable {
 /// (track, sector, flags) followed by the sector data, possibly repeated.
 public struct JV3Image: Sendable {
     public private(set) var bytes: [UInt8]
-    struct Location: Sendable { var offset: Int; var size: Int; var doubleDensity: Bool }
+    struct Location: Sendable { var offset: Int; var size: Int; var doubleDensity: Bool; var flags: Int }
     private(set) var locations: [SectorAddress: Location] = [:]
     public private(set) var addresses: [SectorAddress] = []
 
@@ -237,7 +245,8 @@ public struct JV3Image: Sendable {
                 guard pos + size <= bytes.count else { throw DiskImageError.truncated }
                 let a = SectorAddress(cylinder: Int(t), head: Int(f >> 4) & 1, sector: Int(s))
                 if locations[a] == nil { addresses.append(a) }
-                locations[a] = Location(offset: pos, size: size, doubleDensity: f & 0x80 != 0)
+                locations[a] = Location(offset: pos, size: size, doubleDensity: f & 0x80 != 0,
+                                        flags: hdr + 3 * i + 2)
                 pos += size
             }
             if !used { break }
@@ -258,5 +267,13 @@ public struct JV3Image: Sendable {
         guard let l = locations[a] else { throw DiskImageError.noSuchSector(a) }
         guard data.count == l.size else { throw DiskImageError.sizeMismatch }
         bytes.replaceSubrange(l.offset..<l.offset + l.size, with: data)
+    }
+
+    /// Sets the data address mark in the sector's flags (bits 5-6): double
+    /// density 00 = FB, 20 = F8; single density FB, FA, F9, F8.
+    public mutating func setDataMark(_ a: SectorAddress, _ dam: UInt8) throws {
+        guard let l = locations[a] else { throw DiskImageError.noSuchSector(a) }
+        let bits: UInt8 = l.doubleDensity ? (dam == 0xF8 ? 0x20 : 0x00) : (0xFB - min(max(dam, 0xF8), 0xFB)) << 5
+        bytes[l.flags] = bytes[l.flags] & ~0x60 | bits
     }
 }

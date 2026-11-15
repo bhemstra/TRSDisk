@@ -46,7 +46,11 @@ do {
     case "ls":
         let v = open(path)
         let g = v.geometry
-        print("\(v.diskName)  \(v.diskDate)  \(g.cylinders) cyl, \(g.sides) side(s), dir on \(g.directoryCylinder)")
+        if let nd = v.newdos {
+            print("\(v.diskName)  NEWDOS/80  \(nd.pdrive?.description ?? ""), \(nd.lumpCount) lumps, dir in lump \(nd.dirLump)")
+        } else {
+            print("\(v.diskName)  \(v.diskDate)  \(g.cylinders) cyl, \(g.sides) side(s), dir on \(g.directoryCylinder)")
+        }
         for e in v.entries {
             let d = e.date.map { $0.day == 0 ? String(format: "%02d-%04d", $0.month, $0.year)
                                                    : String(format: "%02d-%02d-%04d", $0.day, $0.month, $0.year) } ?? ""

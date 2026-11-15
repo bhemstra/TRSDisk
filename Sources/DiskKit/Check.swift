@@ -9,7 +9,8 @@ extension LSDOSVolume {
         let h = hit, g = gat, gpc = geometry.granulesPerCylinder
         var owner: [Int: String] = [:]
         for e in entries {
-            if h[e.dec] != Self.hash(Array(e.raw[5..<16])) {
+            // old Model I NEWDOS/80 disks have 2C for DIR/SYS
+            if h[e.dec] != Self.hash(Array(e.raw[5..<16])), !(dos == .newdos80 && e.dec == 1 && h[1] == 0x2C) {
                 problems.append("\(e.fileName): HIT hash does not match")
             }
             if e.fileName == "DIR/SYS" { continue }
@@ -34,7 +35,9 @@ extension LSDOSVolume {
             }
         }
         // TRSDOS 1.3 keeps system file extents after its 80 HIT bytes
-        for dec in 0..<(dos == .trsdos13 ? entrySectors * 5 : 256) where h[dec] != 0 {
+        // NEWDOS/80 keeps the directory's size in HIT byte 1F
+        for dec in 0..<(dos == .trsdos13 ? entrySectors * 5 : 256)
+        where h[dec] != 0 && !(dos == .newdos80 && dec & 0x1F >= entrySectors) {
             if (rawEntry(dec).map { $0[0] & 0x10 == 0 } ?? true) {
                 problems.append(String(format: "HIT entry %02X has no directory entry", dec))
             }

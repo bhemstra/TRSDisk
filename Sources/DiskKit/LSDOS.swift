@@ -31,6 +31,7 @@ public enum LSDOSError: Error, LocalizedError, Equatable {
     case diskFull
     case directoryFull
     case notFound(String)
+    case cannotWrite(String)
 
     public var errorDescription: String? {
         switch self {
@@ -40,6 +41,7 @@ public enum LSDOSError: Error, LocalizedError, Equatable {
         case .diskFull: "There is not enough free space on the disk."
         case .directoryFull: "The directory is full."
         case .notFound(let n): "\(n) was not found."
+        case .cannotWrite(let why): why + " TRSDisk doesn't change it."
         }
     }
 }
@@ -96,6 +98,8 @@ public struct DirectoryEntry: Identifiable, Hashable, Sendable {
     public let extents: [Extent]
     /// A TRSDOS 1.3 entry (48 bytes, Model III date)
     public internal(set) var model3 = false
+    /// A NEWDOS/80 entry: no date, byte 1 holds flags
+    public internal(set) var newdos = false
 
     public var id: Int { dec }
 
@@ -115,7 +119,7 @@ public struct DirectoryEntry: Identifiable, Hashable, Sendable {
     public var isInvisible: Bool { raw[0] & 0x08 != 0 }
     public var isPDS: Bool { raw[0] & 0x20 != 0 }
     public var protection: Int { Int(raw[0] & 7) }
-    public var isModified: Bool { !model3 && raw[1] & 0x40 != 0 }
+    public var isModified: Bool { !model3 && raw[1] & (newdos ? 0x20 : 0x40) != 0 }
     public var recordLength: Int { raw[4] == 0 ? 256 : Int(raw[4]) }
 
     public static let protectionNames = ["FULL", "REMOVE", "RENAME", "WRITE",
@@ -133,6 +137,7 @@ public struct DirectoryEntry: Identifiable, Hashable, Sendable {
 
     /// The day is 0 on TRSDOS 1.3, which only keeps the month and year.
     public var date: FileDate? {
+        if newdos { return nil }
         let month = Int(raw[1] & 0x0F)
         guard raw[2] != 0, (1...12).contains(month) else { return nil }
         // two digit years; TRSDOS 1.3 came out in 1980
@@ -161,12 +166,16 @@ public enum GranuleState: Sendable, Equatable {
 }
 
 public struct LSDOSVolume: Sendable {
-    public enum DOS: Sendable { case lsdos, trsdos13 }
+    public enum DOS: Sendable { case lsdos, trsdos13, newdos80 }
 
     public internal(set) var image: DiskImage
     public let geometry: Geometry
-    /// LS-DOS, LDOS and TRSDOS 2.3 share a layout; TRSDOS 1.3 differs
+    /// LS-DOS, LDOS and TRSDOS 2.3 share a layout; TRSDOS 1.3 and
+    /// NEWDOS/80 differ
     public let dos: DOS
+    /// Where a NEWDOS/80 disk keeps its lumps; the geometry then counts
+    /// lumps as cylinders
+    public internal(set) var newdos: Newdos80Layout?
     /// The logical drive on a hard disk; nil for a floppy
     public let partition: HardDiskPartition?
 
@@ -178,6 +187,7 @@ public struct LSDOSVolume: Sendable {
         self.image = image
         partition = p
         dos = .lsdos
+        newdos = nil
         geometry = Geometry(cylinders: p.cylinders, sides: p.sides, sectorsPerTrack: p.sectorsPerTrack,
                             firstSector: 0, granulesPerTrack: p.granulesPerTrack,
                             directoryCylinder: p.directoryCylinder, doubleDensity: true)
@@ -197,17 +207,29 @@ public struct LSDOSVolume: Sendable {
             self = try LSDOSVolume(image: image, partition: p)
             return
         }
-        do {
-            self = try LSDOSVolume(lsdos: image)
-        } catch {
-            self = try LSDOSVolume(trsdos13: image)
+        if let v = try? LSDOSVolume(lsdos: image) {
+            // a NEWDOS/80 disk with 10 sectors and 2 granules to a lump reads as both
+            let version = v.gat[0xCB]
+            self = (version == 0x80 || version == 0x82) ? Self.newdos80(image) ?? v : v
+        } else if let v = try? LSDOSVolume(trsdos13: image) {
+            self = v
+        } else if let v = Self.newdos80(image) {
+            self = v
+        } else {
+            throw LSDOSError.notLSDOS
         }
+    }
+
+    /// Refuses changes to a disk TRSDisk can't write safely
+    func writable() throws {
+        if let why = writeRefusal { throw LSDOSError.cannotWrite(why) }
     }
 
     private init(lsdos image: DiskImage) throws {
         self.image = image
         partition = nil
         dos = .lsdos
+        newdos = nil
         guard let t0 = image.addresses.filter({ $0.cylinder == 0 && $0.head == 0 }).first,
               let boot = image.read(t0), boot.count >= 3 else { throw LSDOSError.notLSDOS }
         let first = t0.sector
@@ -243,6 +265,7 @@ public struct LSDOSVolume: Sendable {
         self.image = image
         partition = nil
         dos = .trsdos13
+        newdos = nil
         guard let t0 = image.addresses.filter({ $0.cylinder == 0 && $0.head == 0 }).first,
               let boot = image.read(t0), boot.count >= 3 else { throw LSDOSError.notLSDOS }
         let first = t0.sector
@@ -266,6 +289,7 @@ public struct LSDOSVolume: Sendable {
     /// sides, from 0)
     func address(cylinder: Int, logical n: Int) -> SectorAddress {
         if let partition { return partition.physical(cylinder: cylinder, sector: n) }
+        if let nd = newdos { return nd.physical(linear: cylinder * nd.sectorsPerLump + n) }
         return SectorAddress(cylinder: cylinder, head: n / geometry.sectorsPerTrack,
                              sector: n % geometry.sectorsPerTrack + geometry.firstSector)
     }
@@ -371,7 +395,7 @@ public struct LSDOSVolume: Sendable {
                                              : max(0, ern - 1) * 256 + Int(raw[3])
             list.append(DirectoryEntry(dec: dec, raw: raw, size: size,
                                        granules: ext.reduce(0) { $0 + $1.count },
-                                       extents: ext, model3: model3))
+                                       extents: ext, model3: model3, newdos: dos == .newdos80))
         }
         return list
     }
@@ -487,6 +511,13 @@ public struct LSDOSVolume: Sendable {
                 h[dec] == 0 && !taken.contains(dec) && (rawEntry(dec).map { $0[0] & 0x10 == 0 } ?? false)
             }
         }
+        if dos == .newdos80 {
+            let reserved = newdos80Reserved
+            return (0..<256).filter { dec in
+                (dec & 0x1F) < entrySectors && !reserved.contains(dec) && h[dec] == 0 && !taken.contains(dec)
+                    && (rawEntry(dec).map { $0[0] & 0x10 == 0 } ?? false)
+            }
+        }
         let order = Array(0x28...0xFF) + Array(0x08...0x1F)
         return order.filter { dec in
             (dec & 0x1F) < entrySectors && h[dec] == 0 && !taken.contains(dec)
@@ -502,6 +533,7 @@ public struct LSDOSVolume: Sendable {
     @discardableResult
     public mutating func addFile(named spec: String, data: [UInt8],
                                  date: FileDate = FileDate(Date())) throws -> DirectoryEntry {
+        try writable()
         let name11 = try Self.encodeName(spec)
         let display = Self.text(name11[0..<8]) + (name11[8] == 0x20 ? "" : "/" + Self.text(name11[8..<11]))
         if entry(named: display) != nil { throw LSDOSError.fileExists(display) }
@@ -514,10 +546,17 @@ public struct LSDOSVolume: Sendable {
         // first fit run by run (LS-DOS does much the same, cylinder by cylinder)
         var gatBytes = gat
         let model3 = dos == .trsdos13
+        // TRSDOS 1.3's lockout table, NEWDOS/80's existence table (up to 96 lumps)
+        let lockout = model3 || (newdos.map { $0.imageLumps <= 96 } ?? false)
+        // a floppy image may lack sectors (damaged when imaged): skip their granules
+        let present: Set<SectorAddress>? = image.isHardDisk ? nil : Set(image.addresses)
         func isFree(_ a: Int) -> Bool {
-            let c = a / geo.granulesPerCylinder, bit = UInt8(1 << (a % geo.granulesPerCylinder))
-            return c != geo.directoryCylinder && gatBytes[c] & bit == 0
-                && !(model3 && gatBytes[0x60 + c] & bit != 0)          // locked out
+            let c = a / geo.granulesPerCylinder, gi = a % geo.granulesPerCylinder, bit = UInt8(1 << gi)
+            guard c != geo.directoryCylinder, gatBytes[c] & bit == 0,
+                  !(lockout && gatBytes[0x60 + c] & bit != 0) else { return false }
+            return present.map { p in
+                (0..<geo.sectorsPerGranule).allSatisfy { p.contains(address(cylinder: c, logical: gi * geo.sectorsPerGranule + $0)) }
+            } ?? true
         }
         let free = (0..<geo.totalGranules).filter(isFree)
         guard free.count >= needed else { throw LSDOSError.diskFull }
@@ -550,8 +589,12 @@ public struct LSDOSVolume: Sendable {
         let chunks = stride(from: 0, to: max(extents.count, 1), by: 4).map {
             Array(extents[$0..<min($0 + 4, extents.count)])
         }
-        let slots = freeSlots()
+        var slots = freeSlots()
         guard slots.count >= chunks.count else { throw LSDOSError.directoryFull }
+        // NEWDOS/80 puts a new file in the directory sector its hash picks
+        if dos == .newdos80, let p = slots.filter({ $0 & 0x1F == Int(Self.hash(name11) & 0x1F) % entrySectors }).min() {
+            slots = [p] + slots.filter { $0 != p }
+        }
         if model3 {
             guard extents.count <= 13 else { throw LSDOSError.diskFull }   // too scattered
             guard let slot = slots.first else { throw LSDOSError.directoryFull }
@@ -594,6 +637,7 @@ public struct LSDOSVolume: Sendable {
         let y = max(0, min(99, date.year - 1980))
         let c = y & 0x1F, q = y >> 5
         fpde[2] = UInt8(date.day << 3 | ((c ^ q) & 7))
+        let newdos2 = dos == .newdos80 && newdos?.version != 0x80
         fpde[3] = UInt8(data.count & 0xFF)
         fpde[4] = 0                                                  // LRL 256
         fpde.replaceSubrange(5..<16, with: name11)
@@ -601,6 +645,12 @@ public struct LSDOSVolume: Sendable {
         let hour = date.hour ?? 0, minute = date.minute ?? 0
         fpde[18] = UInt8(hour << 3 | minute >> 3)
         fpde[19] = UInt8((minute & 7) << 5 | c)
+        if dos == .newdos80 {
+            // no dates: byte 1 flags (version 2 sets "written"), byte 2 unused
+            fpde[1] = newdos2 ? 0x20 : 0
+            fpde[2] = 0
+            fpde[18] = 0x96; fpde[19] = 0x42
+        }
         fpde[20] = UInt8(sectors & 0xFF)
         fpde[21] = UInt8(sectors >> 8)
         fpde.replaceSubrange(22..<32, with: pairs(chunks[0], link: chunks.count > 1 ? slots[1] : nil))
@@ -648,6 +698,7 @@ public struct LSDOSVolume: Sendable {
     @discardableResult
     public mutating func replaceFile(_ old: DirectoryEntry, data: [UInt8],
                                      date: FileDate = FileDate(Date())) throws -> DirectoryEntry {
+        try writable()
         var v = self
         try v.remove(old)
         let e = try v.addFile(named: old.fileName, data: data, date: date)
@@ -663,6 +714,7 @@ public struct LSDOSVolume: Sendable {
     /// Removes a file the way SYS10 does: free its granules, clear the "in
     /// use" bit of its entries and their HIT bytes.
     public mutating func remove(_ e: DirectoryEntry) throws {
+        try writable()
         guard let raw = rawEntry(e.dec), raw[0] & 0x10 != 0 else {
             throw LSDOSError.notFound(e.fileName)
         }
@@ -687,6 +739,7 @@ public struct LSDOSVolume: Sendable {
     }
 
     public mutating func rename(_ e: DirectoryEntry, to spec: String) throws {
+        try writable()
         let name11 = try Self.encodeName(spec)
         let newName = Self.text(name11[0..<8]) + (name11[8] == 0x20 ? "" : "/" + Self.text(name11[8..<11]))
         if newName != e.fileName, entry(named: newName) != nil { throw LSDOSError.fileExists(newName) }
@@ -701,12 +754,14 @@ public struct LSDOSVolume: Sendable {
 
     public mutating func setAttributes(_ e: DirectoryEntry, system: Bool, invisible: Bool,
                                        protection: Int) throws {
+        try writable()
         guard var raw = rawEntry(e.dec) else { throw LSDOSError.notFound(e.fileName) }
         raw[0] = (raw[0] & 0xB0) | (system ? 0x40 : 0) | (invisible ? 0x08 : 0) | UInt8(protection & 7)
         try putEntry(e.dec, raw)
     }
 
     public mutating func setDiskName(_ name: String) throws {
+        try writable()
         var g = gat
         let n = String(name.uppercased().filter { $0.isASCII && !$0.isNewline }.prefix(8))
         g.replaceSubrange(0xD0..<0xD8, with: Array(n.padding(toLength: 8, withPad: " ", startingAt: 0).utf8))

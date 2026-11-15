@@ -220,13 +220,35 @@ struct InfoView: View {
             }
             if let v = document.volume {
                 let g = v.geometry
-                Section(v.dos == .trsdos13 ? "TRSDOS 1.3 file system" : "LS-DOS file system") {
-                    LabeledContent("Cylinders", value: "\(g.cylinders)")
-                    LabeledContent("Sides", value: "\(g.sides)")
-                    LabeledContent("Density", value: g.doubleDensity ? "Double" : "Single")
-                    LabeledContent("Sectors per track", value: "\(g.sectorsPerTrack)")
-                    LabeledContent("Granules", value: "\(g.granulesPerTrack) per track, \(g.sectorsPerGranule) sectors each")
-                    LabeledContent("Directory", value: "cylinder \(g.directoryCylinder), \(v.entrySectors * (v.dos == .trsdos13 ? 5 : 8)) entries")
+                Section(v.dos == .trsdos13 ? "TRSDOS 1.3 file system"
+                        : v.dos == .newdos80 ? "NEWDOS/80 file system" : "LS-DOS file system") {
+                    if let nd = v.newdos {
+                        // NEWDOS/80 counts lumps, not cylinders
+                        LabeledContent("Version", value: nd.version == 0x80 ? "1" : "2")
+                        LabeledContent("PDRIVE") {
+                            Text(nd.pdrive?.description ?? "–").font(.body.monospaced()).textSelection(.enabled)
+                        }
+                        Text(nd.pdrive?.fromTable == true
+                             ? "From the disk's own PDRIVE table (slot 0, the drive it was last written in)."
+                             : "Worked out from how the disk is laid out; the interface letter and step rate aren't on the disk.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        LabeledContent("Lumps", value: "\(nd.lumpCount) of \(nd.granulesPerLump) granules, 5 sectors each")
+                        LabeledContent("Sides", value: "\(nd.sides)")
+                        LabeledContent("Density", value: g.doubleDensity ? "Double" : "Single")
+                        LabeledContent("Sectors per track", value: "\(nd.sectorsPerTrack)"
+                                       + (nd.firstDataCylinder == 1 ? ", cylinder 0 in the other density" : ""))
+                        LabeledContent("Directory", value: "lump \(nd.dirLump), \(v.entrySectors * 8) entries")
+                        if let why = v.writeRefusal {
+                            Label(why, systemImage: "lock").foregroundStyle(.orange)
+                        }
+                    } else {
+                        LabeledContent("Cylinders", value: "\(g.cylinders)")
+                        LabeledContent("Sides", value: "\(g.sides)")
+                        LabeledContent("Density", value: g.doubleDensity ? "Double" : "Single")
+                        LabeledContent("Sectors per track", value: "\(g.sectorsPerTrack)")
+                        LabeledContent("Granules", value: "\(g.granulesPerTrack) per track, \(g.sectorsPerGranule) sectors each")
+                        LabeledContent("Directory", value: "cylinder \(g.directoryCylinder), \(v.entrySectors * (v.dos == .trsdos13 ? 5 : 8)) entries")
+                    }
                     LabeledContent("Files", value: "\(v.entries.count)")
                     LabeledContent("Free", value: "\(v.freeBytes.formatted()) bytes (\(v.freeGranules) granules)")
                     LabeledContent("Date", value: v.diskDate)

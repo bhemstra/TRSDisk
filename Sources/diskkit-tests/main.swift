@@ -532,6 +532,99 @@ if let ref = ProcessInfo.processInfo.environment["TRSDISK_M3REF"] {
     }
 }
 
+// MARK: NEWDOS/80
+
+/// A NEWDOS/80 version 2 data disk as FORMAT lays one out with
+/// TI=A,TD=E,TC=40,SPT=18,GPL=2,DDSL=31,DDGA=2: 72 lumps of 10 sectors, the
+/// directory in lump 31, which is cylinder 17 sector 4 (mid-track)
+func makeNewdos80() throws -> DiskImage {
+    let blank = DMKImage.blank(cylinders: 40, sides: 1, layout: .fiveInch, sectorOrder: { _, _ in Array(0..<18) },
+                               dataMark: { c, _, s in c == 17 && (4..<14).contains(s) ? 0xF8 : 0xFB })
+    var image = DiskImage.dmk(blank)
+    func put(_ linear: Int, _ data: [UInt8]) throws {
+        try image.write(SectorAddress(cylinder: linear / 18, head: 0, sector: linear % 18),
+                        data + [UInt8](repeating: 0, count: 256 - data.count))
+    }
+    try put(0, [0x00, 0xFE, 31])
+    var gat = [UInt8](repeating: 0xFF, count: 256)
+    for l in 0..<72 { gat[l] = 0xFC; gat[0x60 + l] = 0xFC }
+    gat[0] = 0xFD; gat[31] = 0xFF
+    gat[0xCB] = 0x82; gat[0xCC] = 0; gat[0xCD] = 0; gat[0xCE] = 0xE0; gat[0xCF] = 0x42
+    gat.replaceSubrange(0xD0..<0xE0, with: Array("NDTEST  11/15/26".utf8))
+    gat.replaceSubrange(0xE0..<0xE1, with: [0x0D])
+    try put(310, gat)
+    var hit = [UInt8](repeating: 0, count: 256)
+    hit[0] = LSDOSVolume.hash(Array("BOOT    SYS".utf8)); hit[1] = LSDOSVolume.hash(Array("DIR     SYS".utf8))
+    try put(311, hit)
+    func entry(_ name: String, _ sectors: Int, _ lump: Int, _ granules: Int) -> [UInt8] {
+        [0x5E, 0x20, 0, 0, 0] + Array(name.utf8) + [0x96, 0x42, 0x96, 0x42, UInt8(sectors), 0,
+            UInt8(lump), UInt8(granules - 1)] + [UInt8](repeating: 0xFF, count: 8)
+    }
+    var first = entry("BOOT    SYS", 5, 0, 1)
+    first += [UInt8](repeating: 0, count: 224)
+    try put(312, first)                                        // DEC 00
+    var second = entry("DIR     SYS", 10, 31, 2)
+    second[0] = 0x5D
+    try put(313, second)                                       // DEC 01
+    for k in 314..<320 { try put(k, []) }
+    return image
+}
+
+test("NEWDOS/80 layout and PDRIVE") {
+    // a lump runs on over tracks and sides; cylinder 0 skipped (TI=..K)
+    let l = Newdos80Layout(firstDataCylinder: 1, sectorsPerTrack: 18, sides: 2, firstSector: 0, granulesPerLump: 6,
+                           imageLumps: 0, lumpCount: 0, dirLump: 0, version: 0x82, pdrive: nil)
+    expect(l.physical(linear: 0) == SectorAddress(cylinder: 1, head: 0, sector: 0))
+    expect(l.physical(linear: 20) == SectorAddress(cylinder: 1, head: 1, sector: 2))
+    expect(l.physical(linear: 36 + 17) == SectorAddress(cylinder: 2, head: 0, sector: 17))
+    let p = Pdrive(interface: "C", track0OtherDensity: true, driveType: "E", tracks: 43, sectorsPerTrack: 18, stepRate: 0,
+                   granulesPerLump: 2, dirLump: 17, dirGranules: 2, lumps: 77, fromTable: true)
+    expect(p.description == "TI=CK,TD=E,TC=43,SPT=18,TSR=0,GPL=2,DDSL=17,DDGA=2", p.description)
+}
+
+test("NEWDOS/80 read, write, remove") {
+    var v = try LSDOSVolume(image: makeNewdos80())
+    guard let nd = v.newdos else { expect(false, "not NEWDOS/80: \(v.dos)"); return }
+    expect(v.dos == .newdos80 && nd.granulesPerLump == 2 && nd.lumpCount == 72 && nd.dirLump == 31 && nd.sides == 1)
+    expect(v.diskName == "NDTEST" && v.entries.map(\.fileName) == ["BOOT/SYS", "DIR/SYS"], "\(v.entries.map(\.fileName))")
+    expect(nd.pdrive?.description == "TI=A,TD=E,TC=40,SPT=18,GPL=2,DDSL=31,DDGA=2", nd.pdrive?.description ?? "-")
+    expect(v.check().isEmpty && v.writeRefusal == nil, "\(v.check()) \(v.writeRefusal ?? "")")
+    let free = v.freeGranules
+    expect(free == 72 * 2 - 1 - 2, "\(free) free")
+    // 30 granules: runs over track boundaries and around the directory lump
+    let data = (0..<(30 * 1280 - 100)).map { UInt8($0 % 253) }
+    let e = try v.addFile(named: "BIG/DAT", data: data)
+    expect(e.date == nil && e.raw[1] == 0x20 && e.raw[18] == 0x96 && e.raw[19] == 0x42)
+    expect(e.dec & 0x1F == Int(LSDOSVolume.hash(Array("BIG     DAT".utf8)) & 0x1F) % 8, "DEC \(e.dec)")
+    expect(!e.extents.contains { $0.cylinder == 31 } && v.freeGranules == free - 30 && v.check().isEmpty, "\(v.check())")
+    // what NEWDOS/80 reads back: the image, decoded afresh
+    var w = try LSDOSVolume(image: try DiskImage(data: v.image.data))
+    expect(w.dos == .newdos80 && w.entry(named: "BIG/DAT").map { w.read($0) } == data)
+    try w.rename(w.entry(named: "BIG/DAT")!, to: "OTHER/DAT")
+    try w.remove(w.entry(named: "OTHER/DAT")!)
+    expect(w.entries.map(\.fileName) == ["BOOT/SYS", "DIR/SYS"] && w.freeGranules == free && w.check().isEmpty)
+}
+
+// Real NEWDOS/80 disks: TRSDISK_NEWDOS=path:path. Every file reads, Check
+// Disk is clean, and a disk TRSDisk may write takes a file and gives it back.
+for path in (ProcessInfo.processInfo.environment["TRSDISK_NEWDOS"] ?? "").split(separator: ":") {
+    let url = URL(fileURLWithPath: String(path))
+    test("NEWDOS/80 \(url.lastPathComponent)") {
+        var v = try LSDOSVolume(image: try DiskImage(data: Data(contentsOf: url)))
+        expect(v.dos == .newdos80, "\(v.dos)")
+        expect(v.check().isEmpty, "\(v.check())")
+        for e in v.entries { expect(v.read(e).count == e.size, e.fileName) }
+        print("     \(v.diskName): \(v.entries.count) files, \(v.newdos?.pdrive?.description ?? "")"
+              + (v.writeRefusal.map { " - not written: \($0)" } ?? ""))
+        if v.writeRefusal == nil, v.freeGranules > 0 {
+            let text = Array("HELLO FROM TRSDISK\r".utf8)
+            try v.addFile(named: "TRSDISK/TST", data: text)
+            let w = try LSDOSVolume(image: try DiskImage(data: v.image.data))
+            expect(w.entry(named: "TRSDISK/TST").map { w.read($0) } == text && w.check().isEmpty, "\(w.check())")
+        }
+    }
+}
+
 test("hard disk partitions") {
     let hdv = try HDVImage(bytes: makeHardDisk(cylinders: 160, heads: 4, hdParts, mediaBlock: true))
     expect(hdv.heads == 4 && hdv.cylinders == 160)

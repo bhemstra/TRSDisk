@@ -19,6 +19,15 @@ format; JV3 images and HDV hard disks can be opened and edited too.
   TRSDOS 1.3 data disk laid out byte for byte as its FORMAT does, apart
   from the boot sector, which shows "Not a SYSTEM Disk" with code of its
   own; the master password is PASSWORD.
+- **NEWDOS/80:** version 2 disks (and version 1 in single density) are read
+  and written: space in lumps of 2-8 granules, the layout found from boot
+  byte 2 and the HIT, starting with the disk's own PDRIVE table. Disk Info
+  shows the PDRIVE settings; a disk whose layout can't be proven (its table
+  disagrees on GPL, SPT or track 0, or more than 96 lumps without a table)
+  is left unchanged. Checked with NEWDOS/80 2.5 in trs80gp (DIR, LIST and
+  DIRCHECK on a disk TRSDisk wrote). After Lawrence Kesteloot's notes in
+  github.com/lkesteloot/trs80 (MIT License).
+- **Help:** Help > TRSDisk Help (⌘?) opens a short guide at trs80.nl/TRSDisk/help (source: `Scripts/Help.html`).
 - **Start:** a welcome window with New Disk, Open Disk and the recently
   opened images.
 - **Hard disks:** HDV images as used by trs80gp, xtrs, sdltrs and FreHD

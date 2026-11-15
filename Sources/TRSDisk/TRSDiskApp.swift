@@ -19,7 +19,7 @@ struct TRSDiskApp: App {
                 .frame(minWidth: 760, minHeight: 460)
         }
         .commands {
-            // The help page on trs80.nl (its source is Scripts/Help.html)
+            // The help page on trs80.nl (its source is Scripts/Help.md)
             CommandGroup(replacing: .help) {
                 Button("TRSDisk Help") {
                     NSWorkspace.shared.open(URL(string: "https://trs80.nl/TRSDisk/help")!)

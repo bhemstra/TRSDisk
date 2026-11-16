@@ -22,7 +22,7 @@ struct TRSDiskApp: App {
             // The help page on trs80.nl (its source is Scripts/Help.md)
             CommandGroup(replacing: .help) {
                 Button("TRSDisk Help") {
-                    NSWorkspace.shared.open(URL(string: "https://trs80.nl/TRSDisk/help")!)
+                    NSWorkspace.shared.open(URL(string: "https://trs80.nl/software/TRSDisk/help/")!)
                 }
                 .keyboardShortcut("?", modifiers: .command)
             }

@@ -27,7 +27,7 @@ format; JV3 images and HDV hard disks can be opened and edited too.
   is left unchanged. Checked with NEWDOS/80 2.5 in trs80gp (DIR, LIST and
   DIRCHECK on a disk TRSDisk wrote). After Lawrence Kesteloot's notes in
   github.com/lkesteloot/trs80 (MIT License).
-- **Help:** Help > TRSDisk Help (⌘?) opens a short guide at trs80.nl/TRSDisk/help (source: `Scripts/Help.md`).
+- **Help:** Help > TRSDisk Help (⌘?) opens a short guide at trs80.nl/software/TRSDisk/help/ (source: `Scripts/Help.md`).
 - **Start:** a welcome window with New Disk, Open Disk and the recently
   opened images.
 - **Hard disks:** HDV images as used by trs80gp, xtrs, sdltrs and FreHD

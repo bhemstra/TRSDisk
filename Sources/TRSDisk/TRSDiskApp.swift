@@ -57,8 +57,9 @@ struct WelcomeView: View {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
                     .frame(width: 96, height: 96)
-                Text("TRSDisk").font(.largeTitle.bold())
-                Text("LS-DOS and LDOS floppies (DMK, JV3) and hard disks (HDV)")
+                Text(appName).font(.largeTitle.bold())
+                Text(appName == "TRSDisk" ? "LS-DOS and LDOS floppies (DMK, JV3) and hard disks (HDV)"
+                     : "LS-DOS, LDOS and MyDOS/80 floppies (DMK, JV3) and hard disks (HDV)")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 VStack(spacing: 8) {
@@ -121,3 +122,6 @@ struct WelcomeView: View {
         }
     }
 }
+
+/// The app's name from its bundle: TRSDisk, or TRSDisk80 for the MyDOS/80 test version
+let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "TRSDisk"

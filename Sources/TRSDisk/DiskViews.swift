@@ -157,6 +157,7 @@ struct SectorView: View {
     }
 
     func role(_ a: SectorAddress) -> String {
+        if let m = document.mnfs { return mnfsRole(m, a) }
         guard let v = document.volume else { return "" }
         let g = v.geometry
         guard a.cylinder == g.directoryCylinder else { return a.cylinder == 0 && a.head == 0 && a.sector == g.firstSector ? "Boot sector" : "" }
@@ -166,6 +167,20 @@ struct SectorView: View {
         case 1: return "HIT (hash index table)"
         default: return "Directory sector \(n - 2)"
         }
+    }
+
+    /// What an MNFS block holds, as far as the superblock tells
+    func mnfsRole(_ m: MNFSVolume, _ a: SectorAddress) -> String {
+        guard let n = (0..<m.blocks).first(where: { m.address(of: $0) == a }) else { return "" }
+        let pair = { (first: Int, what: String) -> String? in
+            (first...first + 1).contains(n) ? "\(what), copy \(n == first ? "A" : "B")" : nil
+        }
+        if n == 0 { return "MNFS block 0: superblock" }
+        if n == m.blocks - 1 { return "MNFS block \(n): backup superblock" }
+        for p in 0..<m.bitmapPairs { if let s = pair(m.bitmapBlock + 2 * p, "bitmap") { return "MNFS block \(n): \(s)" } }
+        if let s = pair(m.intentBlock, "intent block") { return "MNFS block \(n): \(s)" }
+        if n < m.firstDataBlock { return "MNFS block \(n): boot area" }
+        return "MNFS block \(n), cluster \((n - m.firstDataBlock) >> m.clusterShift)"
     }
 
     /// Where a partition's sector is on the hard disk
@@ -207,7 +222,8 @@ struct InfoView: View {
                 if case .hdv(let h) = document.image {
                     LabeledContent("Geometry", value: "\(h.cylinders) cylinders, \(h.heads) heads, 32 sectors per track"
                                    + (h.slotSize == 512 ? " of 512 bytes (Model II)" : ""))
-                    LabeledContent("Partitions", value: "\(document.partitions.count)")
+                    LabeledContent("Partitions", value: document.mnfsVolumes.isEmpty ? "\(document.partitions.count)"
+                                   : "\(document.partitions.count) LS-DOS, \(document.mnfsVolumes.count) MNFS")
                     if let p = document.partition {
                         LabeledContent("This partition", value: p.location
                                        + (p.doubleCylinders ? ", two physical cylinders per cylinder" : ""))
@@ -218,7 +234,9 @@ struct InfoView: View {
                     LabeledContent("Track length", value: "\(d.trackLength) bytes")
                 }
             }
-            if let v = document.volume {
+            if let m = document.mnfs {
+                MNFSInfoSection(volume: m).id(document.version)
+            } else if let v = document.volume {
                 let g = v.geometry
                 Section(v.dos == .trsdos13 ? "TRSDOS 1.3 file system"
                         : v.dos == .newdos80 ? "NEWDOS/80 file system" : "LS-DOS file system") {

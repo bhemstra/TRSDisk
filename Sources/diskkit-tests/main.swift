@@ -753,5 +753,49 @@ for path in (ProcessInfo.processInfo.environment["TRSDISK_HARDDISKS"] ?? "").spl
     }
 }
 
+// MyDOS/80 MNFS disks and hard disks: TRSDISK_MNFS=path:path. Every volume
+// is found, every folder lists, every file reads to its size, and Check is
+// clean - except on disks whose name says Damaged, where it must not be.
+for path in (ProcessInfo.processInfo.environment["TRSDISK_MNFS"] ?? "").split(separator: ":") {
+    let url = URL(fileURLWithPath: String(path))
+    test("MNFS \(url.lastPathComponent)") {
+        let image = try DiskImage(data: Data(contentsOf: url))
+        let vols = MNFSVolume.find(in: image)
+        expect(!vols.isEmpty, "no volumes")
+        let damaged = url.lastPathComponent.contains("Damaged")
+        for loc in vols {
+            let v = try MNFSVolume(image: image, location: loc)
+            var files = 0, folders = 0, longNames = 0, unreadable = 0
+            func walk(_ folder: Int) throws {
+                for e in try v.entries(in: folder) {
+                    if e.hasLongName { longNames += 1 }
+                    if e.isDirectory {
+                        folders += 1
+                        try walk(e.inode)
+                    } else if let data = try? v.read(e) {
+                        expect(data.count == e.size, e.name)
+                        files += 1
+                    } else {
+                        unreadable += 1
+                    }
+                }
+            }
+            try walk(MNFSVolume.rootInode)
+            let problems = v.check()
+            expect(damaged ? !problems.isEmpty : problems.isEmpty && unreadable == 0, "\(problems)")
+            print("     \(v.label): \(files) files, \(folders) folders, \(longNames) long names"
+                  + (unreadable > 0 ? ", \(unreadable) unreadable" : "")
+                  + ", \((v.freeBytes ?? 0) / 1024)K free" + (problems.isEmpty ? "" : " - \(problems.first!)"))
+        }
+    }
+}
+
+test("not MNFS") {
+    // an LS-DOS disk has no MNFS volume
+    let v = try LSDOSVolume.format(cylinders: 40, sides: 1, name: "DATA")
+    expect(MNFSVolume.find(in: v.image).isEmpty)
+    expect((try? MNFSVolume(image: v.image)) == nil)
+}
+
 print(failures == 0 ? "\nall tests passed" : "\n\(failures) failure(s)")
 exit(failures == 0 ? 0 : 1)

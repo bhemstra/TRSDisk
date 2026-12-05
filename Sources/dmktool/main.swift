@@ -10,6 +10,9 @@ import Foundation
 //   dmktool new IMAGE CYLINDERS SIDES [NAME]   (77 cylinders: an 8" Model II disk)
 //   dmktool check IMAGE
 //   dmktool fix IMAGE      (directory data marks, see LSDOSVolume.repairDirectoryMarks)
+//   dmktool mnfs IMAGE [VOLUME]              MyDOS/80 MNFS: the volumes, the tree
+//   dmktool mnfs-get IMAGE VOLUME PATH OUTPUT   (VOLUME: 1, 2 ... in disk order)
+//   dmktool mnfs-check IMAGE [VOLUME]
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -37,7 +40,7 @@ func file(_ v: LSDOSVolume, _ name: String) -> DirectoryEntry {
 
 var args = Array(CommandLine.arguments.dropFirst())
 guard args.count >= 2 else {
-    fail("usage: dmktool ls|get|put|rm|new|new13|check|fix IMAGE ...")
+    fail("usage: dmktool ls|get|put|rm|new|new13|check|fix|mnfs|mnfs-get|mnfs-check IMAGE ...")
 }
 let cmd = args.removeFirst(), path = args.removeFirst()
 
@@ -93,6 +96,62 @@ do {
         let n = try v.repairDirectoryMarks()
         if n > 0 { save(v, path) }
         print(n == 0 ? "nothing to fix" : "gave \(n) directory sector(s) the F8 data mark")
+    case "mnfs", "mnfs-get", "mnfs-check":
+        let image = try DiskImage(data: Data(contentsOf: URL(fileURLWithPath: path)))
+        let vols = MNFSVolume.find(in: image)
+        guard !vols.isEmpty else { fail("\(path): no MNFS volumes") }
+        let pick = args.first.flatMap(Int.init)
+        if let n = pick, !(1...vols.count).contains(n) { fail("there are \(vols.count) volume(s)") }
+        let chosen = pick.map { [vols[$0 - 1]] } ?? vols
+        if cmd == "mnfs-get" {
+            guard args.count == 3, let loc = chosen.first else { fail("usage: dmktool mnfs-get IMAGE VOLUME PATH OUTPUT") }
+            let v = try MNFSVolume(image: image, location: loc)
+            var folder = MNFSVolume.rootInode
+            let parts = args[1].split(separator: "/").map(String.init)
+            for (i, part) in parts.enumerated() {
+                guard let e = try v.entries(in: folder).first(where: {
+                    $0.name.caseInsensitiveCompare(part) == .orderedSame
+                        || $0.alias.caseInsensitiveCompare(part.replacingOccurrences(of: ".", with: "/")) == .orderedSame
+                }) else { fail("\(part) not found") }
+                if i == parts.count - 1 {
+                    try Data(try v.read(e)).write(to: URL(fileURLWithPath: args[2]))
+                } else {
+                    folder = e.inode
+                }
+            }
+            break
+        }
+        var bad = false
+        for loc in chosen {
+            let v = try MNFSVolume(image: image, location: loc)
+            let used = v.usedClusters.map { "\($0)" } ?? "?"
+            print("volume \((vols.firstIndex(of: loc) ?? 0) + 1): \"\(v.label)\" at block \(loc.firstBlock), \(v.blocks) blocks, "
+                  + "cluster \(1 << v.clusterShift), data from \(v.firstDataBlock), \(used) of \(v.clusterCount) clusters used"
+                  + (v.isBootable ? ", bootable (MYDOS.SYS at \(v.bootPointer.block)+\(v.bootPointer.count))" : ""))
+            if cmd == "mnfs-check" {
+                let problems = v.check()
+                print(problems.isEmpty ? "  OK" : problems.map { "  " + $0 }.joined(separator: "\n"))
+                bad = bad || !problems.isEmpty
+                continue
+            }
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            f.timeZone = TimeZone(identifier: "UTC")
+            func walk(_ folder: Int, _ depth: Int) throws {
+                for e in try v.entries(in: folder) {
+                    let pad = String(repeating: "  ", count: depth)
+                    let name = e.isDirectory ? e.name + "/" : e.name
+                    let alias = e.hasLongName ? "[\(e.alias)]" : ""
+                    let date = e.modified.map { f.string(from: $0) + "Z" } ?? ""
+                    print(String(format: "  %@%-36@ %-14@ %8@ %-5@ ino %4d  %@", pad, name as NSString, alias as NSString,
+                                 (e.isDirectory ? "<DIR>" : "\(e.size)") as NSString, e.attributeString as NSString,
+                                 e.inode, date as NSString))
+                    if e.isDirectory { try walk(e.inode, depth + 1) }
+                }
+            }
+            try walk(MNFSVolume.rootInode, 0)
+        }
+        exit(bad ? 1 : 0)
     default:
         fail("unknown command \(cmd)")
     }

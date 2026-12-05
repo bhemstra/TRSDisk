@@ -1,10 +1,14 @@
 #!/bin/sh
-# Builds TRSDisk.app (and dmktool) with the Command Line Tools - no Xcode needed.
+# Builds the app (and dmktool) with the Command Line Tools - no Xcode needed.
 #
-#   Scripts/make-app.sh            -> dist/TRSDisk.app, dist/dmktool
-#   Scripts/make-app.sh --install  -> also copies TRSDisk.app to ~/Applications
+#   Scripts/make-app.sh            -> dist/TRSDisk80.app, dist/dmktool
+#   Scripts/make-app.sh --install  -> also copies the app to ~/Applications
+#
+# On the trsdisk80 branch the app is TRSDisk80 (MyDOS/80 MNFS, test
+# version), with its own bundle identifier, next to TRSDisk.
 set -e
 cd "$(dirname "$0")/.."
+NAME=$(/usr/libexec/PlistBuddy -c "Print CFBundleName" Scripts/Info.plist)
 
 # Keep the build products out of iCloud Drive
 BUILD="$HOME/Library/Caches/TRSDisk-build"
@@ -30,7 +34,7 @@ BIN="$(swift build -c release --scratch-path "$BUILD" --show-bin-path)"
 
 # Assemble and sign outside iCloud Drive: its extended attributes make
 # codesign refuse the bundle
-APP="$BUILD/TRSDisk.app"
+APP="$BUILD/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/TRSDisk" "$APP/Contents/MacOS/TRSDisk"
@@ -45,10 +49,10 @@ codesign --force --sign - "$APP"
 codesign --verify "$APP"
 
 mkdir -p dist
-rm -rf dist/TRSDisk.app
-ditto --norsrc --noextattr "$APP" dist/TRSDisk.app
+rm -rf "dist/$NAME.app"
+ditto --norsrc --noextattr "$APP" "dist/$NAME.app"
 cp "$BIN/dmktool" dist/dmktool
-echo "built dist/TRSDisk.app and dist/dmktool"
+echo "built dist/$NAME.app and dist/dmktool"
 if [ $FUSE = yes ]; then
     cp "$BIN/dmkfs" dist/dmkfs
     echo "built dist/dmkfs"
@@ -58,7 +62,7 @@ fi
 
 if [ "$1" = "--install" ]; then
     mkdir -p "$HOME/Applications"
-    rm -rf "$HOME/Applications/TRSDisk.app"
-    ditto "$APP" "$HOME/Applications/TRSDisk.app"
+    rm -rf "$HOME/Applications/$NAME.app"
+    ditto "$APP" "$HOME/Applications/$NAME.app"
     echo "installed in ~/Applications"
 fi

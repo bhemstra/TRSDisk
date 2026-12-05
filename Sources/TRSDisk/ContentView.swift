@@ -32,12 +32,18 @@ struct ContentView: View {
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190)
             .safeAreaInset(edge: .top) {
-                if !document.partitions.isEmpty { PartitionPicker(document: document) }
+                if !document.choices.isEmpty { PartitionPicker(document: document) }
             }
             .safeAreaInset(edge: .bottom) { FreeSpaceFooter(document: document) }
         } detail: {
             switch pane ?? .files {
+            case .files where document.mnfs != nil:
+                // .id: a new volume starts at its root
+                MNFSFilesView(document: document).id(document.mnfs?.location.id)
             case .files: FilesView(document: document, selection: $selection)
+            case .map where document.mnfs != nil:
+                ContentUnavailableView("No allocation map for MNFS", systemImage: "square.grid.3x3",
+                                       description: Text("MyDOS/80's file system has no granules; Disk Info shows its free space."))
             case .map: AllocationView(document: document, selection: $selection, pane: $pane)
             case .sectors: SectorView(document: document)
             case .info: InfoView(document: document)
@@ -47,7 +53,7 @@ struct ContentView: View {
             NewDiskSheet(document: document)
         }
         // file selections are per partition (directory entry codes)
-        .onChange(of: document.partition) { selection = [] }
+        .onChange(of: document.choice) { selection = [] }
         // every undo step holds a whole image, which for a hard disk is up
         // to 40MB
         .onAppear { if document.image.isHardDisk { undo?.levelsOfUndo = 10 } }
@@ -61,14 +67,21 @@ struct PartitionPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Partition").font(.caption).foregroundStyle(.secondary)
-            Picker("Partition", selection: $document.partition) {
-                ForEach(Array(document.partitions.enumerated()), id: \.element.id) { i, p in
-                    Text("\(i + 1). \(p.name.isEmpty ? "(no name)" : p.name)").tag(Optional(p))
+            Picker("Partition", selection: $document.choice) {
+                ForEach(Array(document.choices.enumerated()), id: \.element.id) { i, c in
+                    switch c {
+                    case .lsdos(let p): Text("\(i + 1). \(p.name.isEmpty ? "(no name)" : p.name)").tag(Optional(c))
+                    case .mnfs(let m): Text("\(i + 1). \(m.label.isEmpty ? "(no name)" : m.label) (MNFS)").tag(Optional(c))
+                    }
                 }
             }
             .labelsHidden()
-            if let p = document.partition {
-                Text(p.location).font(.caption).foregroundStyle(.secondary)
+            switch document.choice {
+            case .lsdos(let p): Text(p.location).font(.caption).foregroundStyle(.secondary)
+            case .mnfs(let m):
+                Text("MyDOS/80, blocks \(m.firstBlock)-\(m.firstBlock + m.blocks - 1)")
+                    .font(.caption).foregroundStyle(.secondary)
+            case nil: EmptyView()
             }
         }
         .padding(.horizontal, 12)
@@ -80,7 +93,15 @@ struct FreeSpaceFooter: View {
     @ObservedObject var document: DiskDocument
 
     var body: some View {
-        if let v = document.volume {
+        if let m = document.mnfs, let free = m.freeBytes {
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(value: Double(m.totalBytes - free), total: Double(max(m.totalBytes, 1)))
+                Text("\(free / 1024)K free of \(m.totalBytes / 1024)K")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+        } else if let v = document.volume {
             let total = (v.geometry.totalGranules - v.geometry.granulesPerCylinder) * v.geometry.bytesPerGranule
             VStack(alignment: .leading, spacing: 4) {
                 ProgressView(value: Double(total - v.freeBytes), total: Double(max(total, 1)))

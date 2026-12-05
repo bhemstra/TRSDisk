@@ -97,7 +97,7 @@ struct FilesView: View {
         } message: {
             Text("1-8 letters or digits, starting with a letter, and an optional extension of up to 3.")
         }
-        .alert("TRSDisk", isPresented: .constant(message != nil)) {
+        .alert(appName, isPresented: .constant(message != nil)) {
             Button("OK") { message = nil }
         } message: {
             Text(message ?? "")

@@ -23,6 +23,27 @@ struct DraggedFile: Codable {
     var date: [Int?]?        // year, month, day, hour, minute
 }
 
+/// A logical drive of a hard disk: an LS-DOS partition or an MNFS volume
+enum VolumeChoice: Hashable, Identifiable {
+    case lsdos(HardDiskPartition)
+    case mnfs(MNFSLocation)
+
+    var id: String {
+        switch self {
+        case .lsdos(let p): "lsdos " + p.id
+        case .mnfs(let m): "mnfs \(m.firstBlock)"
+        }
+    }
+
+    /// Linear position on the hard disk, in 256 byte blocks
+    func start(heads: Int) -> Int {
+        switch self {
+        case .lsdos(let p): (p.cylinderOffset * heads + p.headOffset) * HDVImage.sectorsPerTrack
+        case .mnfs(let m): m.firstBlock
+        }
+    }
+}
+
 /// One open disk image. Every change replaces the whole image and registers
 /// the previous one for undo, so undo/redo and "edited" work for free.
 final class DiskDocument: ReferenceFileDocument, ObservableObject {
@@ -32,12 +53,23 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
 
     @Published private(set) var image: DiskImage
     @Published private(set) var volume: LSDOSVolume?
+    /// A MyDOS/80 MNFS volume, read-only (instead of `volume`)
+    @Published private(set) var mnfs: MNFSVolume?
     @Published private(set) var volumeError: String?
     /// The LS-DOS partitions (logical drives) of a hard disk; empty for a floppy
     @Published private(set) var partitions: [HardDiskPartition] = []
-    /// The partition shown, on a hard disk
-    @Published var partition: HardDiskPartition? {
-        didSet { if partition != oldValue { reload() } }
+    /// The MNFS volumes of a hard disk
+    @Published private(set) var mnfsVolumes: [MNFSLocation] = []
+    /// All logical drives of a hard disk, in disk order
+    @Published private(set) var choices: [VolumeChoice] = []
+    /// The logical drive shown, on a hard disk
+    @Published var choice: VolumeChoice? {
+        didSet { if choice != oldValue { reload() } }
+    }
+    /// The LS-DOS partition shown
+    var partition: HardDiskPartition? {
+        if case .lsdos(let p) = choice { return p }
+        return nil
     }
     /// Goes up with every change to the image (cheaper to watch than the
     /// image itself, which can be 40MB)
@@ -73,24 +105,45 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
         version += 1
         if case .hdv(let h) = image {
             partitions = HardDiskPartition.find(in: h)
-            // keep the partition shown; its name may have changed
-            let current = partitions.first { $0.id == partition?.id } ?? partitions.first
-            if current != partition { partition = current; return }
-            guard let current else {
-                volume = nil
-                volumeError = "No LS-DOS or LDOS partitions found on this hard disk."
-                return
-            }
-            do {
-                volume = try LSDOSVolume(image: image, partition: current)
-                volumeError = nil
-            } catch {
-                volume = nil
-                volumeError = error.localizedDescription
+            mnfsVolumes = MNFSVolume.find(in: image)
+            choices = (partitions.map(VolumeChoice.lsdos) + mnfsVolumes.map(VolumeChoice.mnfs))
+                .sorted { $0.start(heads: h.heads) < $1.start(heads: h.heads) }
+            // keep the drive shown; its name may have changed
+            let current = choices.first { $0.id == choice?.id } ?? choices.first
+            if current != choice { choice = current; return }
+            volume = nil
+            mnfs = nil
+            switch current {
+            case nil:
+                volumeError = "No LS-DOS, LDOS or MNFS volumes found on this hard disk."
+            case .lsdos(let p):
+                do {
+                    volume = try LSDOSVolume(image: image, partition: p)
+                    volumeError = nil
+                } catch {
+                    volumeError = error.localizedDescription
+                }
+            case .mnfs(let m):
+                do {
+                    mnfs = try MNFSVolume(image: image, location: m)
+                    volumeError = nil
+                } catch {
+                    volumeError = error.localizedDescription
+                }
             }
             return
         }
         partitions = []
+        mnfsVolumes = []
+        choices = []
+        // an MNFS superblock (magic and CRC) is unmistakable; look for it first
+        if let m = MNFSVolume.find(in: image).first, let v = try? MNFSVolume(image: image, location: m) {
+            mnfs = v
+            volume = nil
+            volumeError = nil
+            return
+        }
+        mnfs = nil
         do {
             volume = try LSDOSVolume(image: image)
             volumeError = nil
@@ -211,6 +264,63 @@ final class DiskDocument: ReferenceFileDocument, ObservableObject {
     }
 
     func contents(of e: DirectoryEntry) -> [UInt8] { volume?.read(e) ?? [] }
+
+    // MARK: MNFS (read-only)
+
+    func contents(of e: MNFSEntry) throws -> [UInt8] {
+        guard let v = mnfs else { throw MNFSError.notMNFS }
+        return try v.read(e)
+    }
+
+    /// Writes a file to a temporary folder, for dragging to the Finder.
+    func temporaryCopy(of e: MNFSEntry) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TRSDisk-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(e.hostName)
+            if e.isDirectory {
+                _ = export([e], to: dir, asText: false)
+            } else {
+                try Data(contents(of: e)).write(to: url)
+            }
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// Exports files, and folders with everything in them, into a folder
+    /// without overwriting anything there.
+    func export(_ entries: [MNFSEntry], to folder: URL, asText: Bool) -> [String] {
+        var errors: [String] = []
+        for e in entries {
+            let base = e.isDirectory || !asText ? e.hostName : e.hostName + ".txt"
+            var url = folder.appendingPathComponent(base)
+            var n = 2
+            while FileManager.default.fileExists(atPath: url.path) {
+                let u = URL(fileURLWithPath: base)
+                let ext = e.isDirectory ? "" : u.pathExtension
+                let stem = e.isDirectory ? base : u.deletingPathExtension().lastPathComponent
+                url = folder.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
+                n += 1
+            }
+            do {
+                if e.isDirectory {
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                    let inside = try mnfs?.entries(in: e.inode) ?? []
+                    errors += export(inside, to: url, asText: asText)
+                } else {
+                    var data = try contents(of: e)
+                    if asText { data = TextConversion.toMac(data) }
+                    try Data(data).write(to: url)
+                }
+            } catch {
+                errors.append("\(e.name): \(error.localizedDescription)")
+            }
+        }
+        return errors
+    }
 
     /// Writes a file to a temporary folder, for dragging to the Finder.
     func temporaryCopy(of e: DirectoryEntry) -> URL? {

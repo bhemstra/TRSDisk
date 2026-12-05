@@ -3,19 +3,19 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>TRSDisk</string>
+	<string>TRSDisk80</string>
 	<key>CFBundleDisplayName</key>
-	<string>TRSDisk</string>
+	<string>TRSDisk80</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.trsdisk.TRSDisk</string>
+	<string>local.trsdisk.TRSDisk80</string>
 	<key>CFBundleExecutable</key>
 	<string>TRSDisk</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.9.6</string>
+	<string>0.10.0</string>
 	<key>CFBundleVersion</key>
-	<string>0.9.6</string>
+	<string>0.10.0</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key>
